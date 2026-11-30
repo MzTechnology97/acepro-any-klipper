@@ -69,6 +69,48 @@ class TestStart(unittest.TestCase):
         self.assertFalse(handoff.start(0))
 
 
+class TestFeedAttempts(unittest.TestCase):
+    """Not at the external sensor: pull back and push again, 5 times at most;
+    no filament at the toolhead meanwhile: pause."""
+
+    def make(self):
+        manager = Mock()
+        manager.reactor = Mock()
+        handoff = SpoolHandoff(manager, True, 630.0)
+        inst = Mock()
+        inst.retract_speed = 50.0
+        handoff.active = {"from": 0, "to": 1, "inst_from": None, "slot_from": 0,
+                          "inst": inst, "slot": 1, "phase": "feed", "attempt": 0,
+                          "e0": 0.0, "rdm_to_toolhead": 630.0}
+        handoff.abort = Mock(side_effect=lambda *a, **k: setattr(handoff, "active", None))
+        return handoff, inst
+
+    def test_fifth_attempt_gets_there(self):
+        handoff, inst = self.make()
+        handoff._feed_attempt = Mock(side_effect=[False] * 4 + [True])
+        handoff._feed_to_rdm(0)
+        self.assertEqual(inst._retract.call_count, 4)
+        inst._enable_feed_assist.assert_called_once_with(1)
+        handoff.abort.assert_not_called()
+
+    def test_gives_up_after_five(self):
+        handoff, inst = self.make()
+        handoff._feed_attempt = Mock(return_value=False)
+        handoff._feed_to_rdm(0)
+        self.assertEqual(handoff._feed_attempt.call_count, 5)
+        self.assertEqual(inst._retract.call_count, 4)
+        inst._enable_feed_assist.assert_not_called()
+        self.assertEqual(handoff.abort.call_args.kwargs, {"retract_new": True})
+
+    def test_toolhead_empty_while_feeding_pauses(self):
+        handoff, inst = self.make()
+        handoff._print_state = Mock(return_value="printing")
+        handoff._extruded = Mock(return_value=500.0)
+        handoff.manager.get_switch_state = Mock(return_value=False)
+        handoff._tick(0)
+        self.assertEqual(handoff.abort.call_args.kwargs, {"retract_new": True, "pause": True})
+
+
 class TestMonitorEdge(unittest.TestCase):
     def test_external_sensor_edge_starts_after_debounce(self):
         manager = Mock()
