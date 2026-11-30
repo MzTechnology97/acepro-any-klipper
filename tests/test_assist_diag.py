@@ -2,7 +2,7 @@
 import unittest
 from unittest.mock import Mock
 
-from ace.assist_diag import AssistDiagnostics, decode_events, decode_page, decode_snapshot
+from ace.assist_diag import AssistDiagnostics, decode_events, decode_link, decode_page, decode_snapshot
 
 HISTORY = "020000000000000000000000000000003171000003ff020000000000000000000000000000f63200f27e000004ff020000000000000000000000000000f63200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"  # noqa: E501
 EVENTS = {"id": 1945, "code": 0, "msg": "success", "result": {"schema": 1, "history": HISTORY}}
@@ -80,6 +80,37 @@ class TestPages(unittest.TestCase):
         summary = inst.gcode.respond_info.call_args[0][0]
         self.assertIn("10 of 10 assist events (capacity 32)", summary)
         self.assertNotIn("partial", summary)
+
+
+class TestLink(unittest.TestCase):
+    """events v3a page 0 recorded on the SV08's ACE right after the flash."""
+    REPLY = {"id": 225, "code": 0, "msg": "success", "result": {
+        "schema": 2, "sequence": 1, "capacity": 32, "page": 0, "first": 1, "count": 1,
+        "records": "520c00000cff020200000000000000000000000000f63200",
+        "link": {"reset_raw": 469762048, "crc_valid": 13, "crc_invalid": 0,
+                 "last_valid_tick": 10467, "last_invalid_tick": 0}}}
+
+    def test_real_page_with_link(self):
+        seq, cap, page, events = decode_page(self.REPLY)
+        self.assertEqual(events[0]["event"], "supervisor_first_sample")
+        link = decode_link(self.REPLY["result"]["link"])
+        self.assertEqual(link["reset_flags"], ["external_pin", "power", "software"])
+        self.assertEqual((link["crc_valid"], link["crc_invalid"]), (13, 0))
+        self.assertIsNone(decode_link(None))
+
+    def test_summary_carries_link(self):
+        inst = Mock()
+        inst.instance_num = 0
+        inst.serial_mgr.device_info = {"fa_events": 1, "fa_events_pages": 1, "fa_link_diag": 1}
+        inst.reactor.monotonic = Mock(return_value=100.0)
+        sent = []
+        inst.send_request = lambda request, callback: sent.append(callback)
+        AssistDiagnostics(inst).capture("pause")
+        sent[0](response=self.REPLY)
+        summary = inst.gcode.respond_info.call_args[0][0]
+        self.assertIn("supervisor_first_sample", summary)
+        self.assertIn("bad CRC 0", summary)
+        self.assertIn("external_pin+power+software", summary)
 
 
 class TestCapture(unittest.TestCase):

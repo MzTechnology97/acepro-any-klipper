@@ -21,7 +21,27 @@ EVENT_NAMES = {
     4: "host_stop_request", 5: "cleanup_enter", 6: "presence_absent_cleanup",
     7: "cleanup_clear", 8: "selector_mismatch_clear", 9: "motor_start_error",
     10: "communication_not_ready", 11: "selector_call_error",
+    # fa_link_diag firmware (events v3a): sampled transitions and requests
+    12: "supervisor_first_sample", 13: "operation_state_changed",
+    14: "usb_state_changed", 15: "communication_state_changed",
+    16: "selector_position_changed", 17: "preload_pending_during_assist",
+    18: "preload_selector_request", 19: "manual_rfid_state_request", 20: "nfc_read_request",
 }
+RESET_FLAGS = ((26, "external_pin"), (27, "power"), (28, "software"),
+               (29, "free_watchdog"), (30, "window_watchdog"), (31, "low_power"))
+
+
+def decode_link(link):
+    """fa_link_diag counters: frames with valid / invalid CRC and the raw, cumulative
+    GD32 reset flags (RCU_RSTSCK) - flags, not the cause of the last reset."""
+    if link is None:
+        return None
+    keys = ("reset_raw", "crc_valid", "crc_invalid", "last_valid_tick", "last_invalid_tick")
+    if not isinstance(link, dict) or any(type(link.get(k)) is not int for k in keys):
+        raise ValueError("invalid link diagnostics")
+    out = {k: link[k] for k in keys}
+    out["reset_flags"] = [name for bit, name in RESET_FLAGS if link["reset_raw"] & (1 << bit)]
+    return out
 MIN_INTERVAL_S = 3.0   # one capture per instance at most this often
 
 
@@ -139,6 +159,10 @@ class AssistDiagnostics:
         if page == 0:
             st["seq"], st["cap"] = seq, cap
             st["needed"] = (min(seq, cap) + PAGE_SIZE - 1) // PAGE_SIZE
+            try:
+                st["link"] = decode_link((reply.get("result") or {}).get("link"))
+            except Exception as e:
+                logging.info(f"{tag}: link diagnostics unreadable ({e})")
         elif (seq, cap) != (st["seq"], st["cap"]):
             # new events arrived between pages: do not merge inconsistent ranges
             logging.info(f"{tag}: events changed while reading (sequence {st['seq']} -> {seq})")
@@ -155,9 +179,15 @@ class AssistDiagnostics:
         for ev in events:
             logging.info(f"{tag}: event {ev}")
         last = ", ".join(f"{ev['event']}@{ev['tick']}" for ev in events[-6:]) or "none"
+        link = st.get("link")
+        link_txt = ""
+        if link:
+            logging.info(f"{tag}: link {link}")
+            link_txt = (f"; frames ok {link['crc_valid']}, bad CRC {link['crc_invalid']},"
+                        f" reset flags {'+'.join(link['reset_flags']) or 'none'}")
         self.instance.gcode.respond_info(
             f"{tag}: {len(events)} of {st.get('seq')} assist events (capacity {st.get('cap')})"
-            f"{' - partial' if partial else ''}, latest: {last}")
+            f"{' - partial' if partial else ''}, latest: {last}{link_txt}")
 
     def capture(self, reason):
         """Ask the ACE for its event history and snapshot (non-blocking)."""
