@@ -659,13 +659,24 @@ class AceInstance:
         self._feed_assist_topology_position = self.serial_mgr.get_usb_topology_position()
 
         def callback(response):
-            if response and response.get("code") == 0:
+            if self._feed_assist_start_accepted(response):
                 self.gcode.respond_info(
                     f"ACE[{self.instance_num}]: Feed assist enabled on slot {slot_index}"
                 )
                 self.state.set(
                     f"ace_feed_assist_index_{self.instance_num}",
                     slot_index
+                )
+            elif response and response.get("code") == 0:
+                # SV08: refused although code 0 - not armed; retry through the
+                # pending restore once the ACE is ready again
+                if self._feed_assist_index == slot_index:
+                    self._feed_assist_index = -1
+                self._pending_feed_assist_restore = slot_index
+                self._feed_assist_restore_attempts = 0
+                self.gcode.respond_info(
+                    f"ACE[{self.instance_num}]: Feed assist on slot {slot_index} refused by"
+                    f" the ACE ({response.get('msg') or 'no message'}) - retrying when ready"
                 )
             else:
                 msg = response.get("msg", "Unknown") if response else ""
@@ -2885,9 +2896,24 @@ class AceInstance:
                 f"no previous feed assist to restore"
             )
 
+    def _feed_assist_start_accepted(self, response):
+        """SV08: the ACE1 firmware answers start_feed_assist with code 0 even
+        when it refuses (busy selector, not ready, slot not present): the
+        refusal is only in msg ("FORBIDDEN", or "empty" for an empty slot -
+        seen on the SV08's ACE). Only "success" means armed. See OpenACE
+        docs/feed-assist-lifecycle.md."""
+        if not response or response.get("code") != 0:
+            return False
+        try:
+            if self.protocol.feed_assist_causes_busy():
+                return True  # ACE2: its own contract, unchanged
+        except Exception:
+            pass
+        return str(response.get("msg", "")).strip().lower() == "success"
+
     def _on_feed_assist_restore_response(self, response, slot):
         """Handle response from feed assist restoration after reconnect."""
-        if response and response.get("code") == 0:
+        if self._feed_assist_start_accepted(response):
             # Restore bypasses _enable_feed_assist, so sync runtime state here.
             # Matters for the klippy-restart recovery path where the in-memory
             # index is still -1 (slot came from the persisted variable).
