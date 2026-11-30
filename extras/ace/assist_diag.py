@@ -105,12 +105,13 @@ class AssistDiagnostics:
                 return False
             self._last = now
             tag = f"ACE[{inst.instance_num}] diag ({reason})"
+            # the serial manager calls back with response= as a keyword
             if events_ok:
                 inst.send_request(inst.protocol.build_debug_request("get_assist_events", {}),
-                                  lambda r: self._on_events(tag, r))
+                                  lambda response: self._on_events(tag, response))
             if diag_ok:
                 inst.send_request(inst.protocol.build_debug_request("get_assist_diagnostics", {}),
-                                  lambda r: self._on_snapshot(tag, r))
+                                  lambda response: self._on_snapshot(tag, response))
             return True
         except Exception as e:
             logging.warning(f"ACE: diagnostics capture failed ({reason}): {e}")

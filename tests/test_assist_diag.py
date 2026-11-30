@@ -59,7 +59,8 @@ class TestCapture(unittest.TestCase):
         self.assertFalse(diag.capture("runout"))            # within 3 s
         inst.reactor.monotonic.return_value = 104.0
         self.assertTrue(diag.capture("runout"))
-        inst.sent[0][1](EVENTS)                             # events callback -> console summary
+        inst.sent[0][1](response=EVENTS)                    # as the serial manager calls it
+        inst.sent[1][1](response=SNAPSHOT)
         self.assertIn("start_ack_empty", inst.gcode.respond_info.call_args[0][0])
 
 
