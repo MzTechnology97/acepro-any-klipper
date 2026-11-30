@@ -2517,9 +2517,11 @@ class AceInstance:
         if self._pending_feed_assist_restore >= 0:
             return  # restore already queued
         try:
-            if not self.protocol.feed_assist_causes_busy():
-                return  # ACE1: no device-side signal to reconcile against
+            ace2 = self.protocol.feed_assist_causes_busy()
         except Exception:
+            return
+        if not ace2:
+            self._reconcile_ace1_feed_assist()  # SV08 local patch
             return
 
         # A device-side assist drop on an EMPTY slot is not a loss to repair
@@ -2548,6 +2550,45 @@ class AceInstance:
             f"ACE[{self.instance_num}]: Feed assist on slot {slot} was dropped "
             f"by the device (work status 'ready' while assist expected) - restoring"
         )
+        self._pending_feed_assist_restore = slot
+        self._feed_assist_restore_attempts = 0
+
+    # SV08 local patch: ACE1 feed assist watchdog. ACE1 reports no 'busy' while assisting, but
+    # its feed_assist_count only grows while it assists. While printing, if the extruder pushed
+    # more than ACE1_ASSIST_STALL_MM of filament and the count did not move, the device dropped
+    # assist: queue the same restore the driver uses after a reconnect.
+    ACE1_ASSIST_STALL_MM = 300.0
+
+    def _reconcile_ace1_feed_assist(self):
+        slot = self._feed_assist_index
+        count = self._info.get("feed_assist_count")
+        if count is None or self._is_slot_empty(slot):
+            self._ace1_fa_base = None
+            return
+        try:
+            state = self.printer.lookup_object("print_stats").get_status(
+                self.reactor.monotonic())["state"]
+        except Exception:
+            state = None
+        if state != "printing" or self._manager_toolchange_in_progress():
+            self._ace1_fa_base = None
+            return
+        try:
+            extruder = self.printer.lookup_object("toolhead").get_extruder()
+            mcu = self.printer.lookup_object("mcu")
+            e_pos = extruder.find_past_position(mcu.estimated_print_time(self.reactor.monotonic()))
+        except Exception:
+            return
+        base = getattr(self, "_ace1_fa_base", None)
+        if base is None or base[0] != slot or base[1] != count:
+            self._ace1_fa_base = (slot, count, e_pos)
+            return
+        if e_pos - base[2] < self.ACE1_ASSIST_STALL_MM:
+            return
+        self._ace1_fa_base = None
+        self.gcode.respond_info(
+            f"ACE[{self.instance_num}]: feed assist on slot {slot} not working (count {count} "
+            f"unchanged over {e_pos - base[2]:.0f} mm extruded) - restoring")
         self._pending_feed_assist_restore = slot
         self._feed_assist_restore_attempts = 0
 
