@@ -47,6 +47,8 @@ class TestStart(unittest.TestCase):
         manager.state.data["ace_endless_spool_match_mode"] = "exact"
         manager.toolhead_paths = "shared"
         manager.reactor = Mock()
+        for inst in ACE_INSTANCES.values():
+            inst.toolhead_load_retries = 4
         handoff = SpoolHandoff(manager, enabled, 630.0)
         handoff._extruded = Mock(return_value=1000.0)
         return manager, handoff
@@ -58,6 +60,7 @@ class TestStart(unittest.TestCase):
             self.assertTrue(handoff.start(0))
         self.assertEqual(handoff.active["to"], 1)
         self.assertEqual(handoff.active["e0"], 1000.0)
+        self.assertEqual(handoff.active["attempts"], 5)    # 1 + toolhead_load_retries
         manager.reactor.register_callback.assert_called_once()
 
     def test_other_colour_or_disabled_does_not_start(self):
@@ -79,9 +82,10 @@ class TestFeedAttempts(unittest.TestCase):
         handoff = SpoolHandoff(manager, True, 630.0)
         inst = Mock()
         inst.retract_speed = 50.0
+        inst.load_retry_retract_length = 30.0
         handoff.active = {"from": 0, "to": 1, "inst_from": None, "slot_from": 0,
                           "inst": inst, "slot": 1, "phase": "feed", "attempt": 0,
-                          "e0": 0.0, "rdm_to_toolhead": 630.0}
+                          "attempts": 5, "e0": 0.0, "rdm_to_toolhead": 630.0}
         handoff.abort = Mock(side_effect=lambda *a, **k: setattr(handoff, "active", None))
         return handoff, inst
 
@@ -90,6 +94,7 @@ class TestFeedAttempts(unittest.TestCase):
         handoff._feed_attempt = Mock(side_effect=[False] * 4 + [True])
         handoff._feed_to_rdm(0)
         self.assertEqual(inst._retract.call_count, 4)
+        inst._retract.assert_called_with(1, 30.0, 50.0)
         inst._enable_feed_assist.assert_called_once_with(1)
         handoff.abort.assert_not_called()
 

@@ -247,6 +247,10 @@ def read_ace_config(config):
         "spool_handoff_rdm_to_toolhead", 600., minval=0.)
     # Extra attempts when a load does not reach the toolhead sensor.
     ace_config["toolhead_load_retries"] = max(0, config.getint("toolhead_load_retries", 0))
+    # SV08: how far a failed load attempt pulls the filament back before the next
+    # one (also used by the spool handoff, with the same number of retries).
+    ace_config["load_retry_retract_length"] = config.getfloat(
+        "load_retry_retract_length", 150., minval=0.)
     ace_config["toolhead_slow_loading_speed"] = config.getint("toolhead_slow_loading_speed", 5)
     ace_config["extruder_feeding_length"] = config.getint("extruder_feeding_length", 1)
     ace_config["extruder_feeding_speed"] = config.getint("extruder_feeding_speed", 5)

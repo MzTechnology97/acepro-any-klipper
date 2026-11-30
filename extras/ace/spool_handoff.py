@@ -5,8 +5,8 @@ the printing spool during a print, the tail has already cleared the splitter,
 so an identical ready spool can be fed through it and pushed against the tail:
 
 1. feed the new slot until the external sensor sees it; if it does not get
-   there, pull it back RETRY_BACK_MM and push again, FEED_ATTEMPTS times at
-   most;
+   there, pull it back load_retry_retract_length and push again, at most
+   1 + toolhead_load_retries times (the [ace] options of a normal load);
 2. feed assist on the new slot: the ACE pushes until the slot's buffer meets
    the resistance of the old tail, and pushes again as the extruder uses it;
 3. the toolhead sensor shows the joint go by: once the old tail is
@@ -26,8 +26,8 @@ from .config import SENSOR_RDM, SENSOR_TOOLHEAD, get_ace_instance_and_slot_for_t
 from .intake_gated import PATHS_SHARED
 
 TICK_S = 0.4
-FEED_ATTEMPTS = 5
-RETRY_BACK_MM = 30.0          # pulled back between attempts
+# attempts and pull-back come from [ace] toolhead_load_retries (+1) and
+# load_retry_retract_length, the same as a normal load
 GEARS_PAST_SENSOR_MM = 40.0   # toolhead sensor -> well into the extruder gears
 MAX_TOOLHEAD_GAP_MM = 25.0    # toolhead sensor empty this long: the new tip did not arrive
 
@@ -95,6 +95,7 @@ class SpoolHandoff:
             "inst_from": inst_from, "slot_from": slot_from,
             "inst": inst_to, "slot": slot_to,
             "e0": self._extruded(), "phase": "feed", "attempt": 0,
+            "attempts": 1 + int(getattr(inst_to, "toolhead_load_retries", 0)),
             "sensor_at": None, "gap_from": None, "arrived_at": 0.0,
             "rdm_to_toolhead": self.rdm_to_toolhead,
         }
@@ -133,25 +134,26 @@ class SpoolHandoff:
         if h is None:
             return
         inst, slot = h["inst"], h["slot"]
+        attempts = h["attempts"]
+        back = float(getattr(inst, "load_retry_retract_length", 150.))
         try:
             inst_from = h["inst_from"]
             if inst_from is not None and inst_from._feed_assist_index == h["slot_from"]:
                 inst_from._disable_feed_assist(h["slot_from"])
-            for attempt in range(1, FEED_ATTEMPTS + 1):
+            for attempt in range(1, attempts + 1):
                 h["attempt"] = attempt
                 if self._feed_attempt(h):
                     break
                 if self.active is not h:
                     return
-                if attempt == FEED_ATTEMPTS:
+                if attempt == attempts:
                     raise RuntimeError(
-                        f"it did not reach the external sensor in {FEED_ATTEMPTS} attempts")
+                        f"it did not reach the external sensor in {attempts} attempts")
                 self.gcode.respond_info(
                     f"ACE: T{h['to']} did not reach the external sensor (attempt"
-                    f" {attempt}/{FEED_ATTEMPTS}) - pulling back {RETRY_BACK_MM:g} mm"
-                    f" and pushing again")
+                    f" {attempt}/{attempts}) - pulling back {back:g} mm and pushing again")
                 inst.wait_ready()
-                inst._retract(slot, RETRY_BACK_MM, inst.retract_speed)
+                inst._retract(slot, back, inst.retract_speed)
             if self.active is not h:
                 return
             # the slot's buffer keeps it pushed against the old tail
@@ -187,7 +189,7 @@ class SpoolHandoff:
         if h["phase"] == "feed":
             if not at_toolhead:
                 self.abort(f"no filament at the toolhead while T{h['to']} was still"
-                           f" being fed (attempt {h['attempt']}/{FEED_ATTEMPTS})",
+                           f" being fed (attempt {h['attempt']}/{h['attempts']})",
                            retract_new=True, pause=True)
                 return self.reactor.NEVER
             return eventtime + TICK_S

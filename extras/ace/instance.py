@@ -166,6 +166,7 @@ class AceInstance:
         # Not overridable per instance
         self.toolhead_full_purge_length = float(ace_config["toolhead_full_purge_length"])
         self.toolhead_load_retries = int(ace_config.get("toolhead_load_retries", 0))
+        self.load_retry_retract_length = float(ace_config.get("load_retry_retract_length", 150.))
         self.toolhead_strategy = ace_config.get("toolhead_strategy", STRATEGY_SENSOR_PUSH)
         self.filament_intake_sensor_name = ace_config.get("filament_intake_sensor_name")
         self.intake_feed_speed = (
@@ -1375,15 +1376,16 @@ class AceInstance:
                 )
                 self.manager.route_to_tool(tool, self.load_feeder())
             except Exception as e:
+                back = self.load_retry_retract_length
                 self.gcode.respond_info(
                     f"ACE[{self.instance_num}]: Exception during feed to toolhead: {e}, "
-                    f"retracting filament 150mm back in case it got squished and stuck "
+                    f"retracting filament {back:g}mm back in case it got squished and stuck "
                     f"in the filament-hub"
                 )
                 if self.transfer is not None:
                     # The gear may hold the filament: free it for the ACE.
                     self.manager.route_to_tool(tool, FEEDER_ACE)
-                self._retract(local_slot, 150, self.retract_speed)
+                self._retract(local_slot, back, self.retract_speed)
                 if attempt == attempts:
                     raise
                 self.gcode.respond_info(
