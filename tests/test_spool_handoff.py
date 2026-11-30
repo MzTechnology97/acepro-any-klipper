@@ -116,6 +116,56 @@ class TestFeedAttempts(unittest.TestCase):
         self.assertEqual(handoff.abort.call_args.kwargs, {"retract_new": True, "pause": True})
 
 
+class TestStuckToolheadSensor(unittest.TestCase):
+    """The spool end passed the external sensor; past the path length the
+    toolhead sensor must be clear - if not, it is stuck: pause."""
+
+    def make(self):
+        manager = Mock()
+        manager.spool_handoff.rdm_to_toolhead = 630.0
+        mon = RunoutMonitor(Mock(), Mock(), Mock(), Mock(), manager)
+        mon._queue_event = Mock()
+        mon.e = 1000.0
+        mon._extruder_pos = lambda: mon.e
+        mon._rdm_empty_e = 1000.0
+        return mon
+
+    def test_pauses_past_the_path(self):
+        mon = self.make()
+        mon.e = 1000.0 + 630 + mon.STUCK_MARGIN_MM
+        self.assertFalse(mon._check_toolhead_sensor_stuck(0, True))
+        mon.e += 1
+        self.assertTrue(mon._check_toolhead_sensor_stuck(0, True))
+        mon._queue_event.assert_called_once_with("sensor_stuck", 0)
+        self.assertFalse(mon._check_toolhead_sensor_stuck(0, True))   # once
+
+    def test_clear_sensor_or_no_spool_end_is_fine(self):
+        mon = self.make()
+        mon.e = 5000.0
+        self.assertFalse(mon._check_toolhead_sensor_stuck(0, False))
+        mon._rdm_empty_e = None
+        self.assertFalse(mon._check_toolhead_sensor_stuck(0, True))
+        mon._queue_event.assert_not_called()
+
+
+class TestAssistOffOnEmpty(unittest.TestCase):
+    def test_stop_sent_and_index_cleared(self):
+        from ace.instance import AceInstance
+        inst = AceInstance.__new__(AceInstance)
+        inst.instance_num = 0
+        inst._feed_assist_index = 0
+        inst.gcode = Mock()
+        inst.reactor = Mock()
+        inst.protocol = Mock()
+        inst.send_request = Mock()
+        with patch.object(AceInstance, "state", new=Mock()):
+            inst._stop_assist_on_empty(0)
+        self.assertEqual(inst._feed_assist_index, -1)
+        self.assertEqual(inst._assist_off_empty, 0)
+        inst.protocol.build_stop_feed_assist_request.assert_called_once_with(0)
+        inst.send_request.assert_called_once()
+
+
 class TestMonitorEdge(unittest.TestCase):
     def test_external_sensor_edge_starts_after_debounce(self):
         manager = Mock()

@@ -198,6 +198,57 @@ class RunoutMonitor:
         # SV08: external (RDM) sensor edge for the spool handoff
         self._prev_rdm = None
         self._rdm_false_count = 0
+        # SV08: extruder position when the external sensor last saw a spool end
+        # go by - the toolhead sensor must clear within the path length
+        self._rdm_empty_e = None
+        self._stuck_reported = False
+
+    STUCK_MARGIN_MM = 100.0   # past the external -> toolhead sensor length
+
+    def _check_toolhead_sensor_stuck(self, tool, toolhead_present):
+        """A spool end went past the external sensor, the extruder has since used
+        more than the path to the toolhead sensor, and that sensor still reads
+        filament: it is stuck, and the print is running dry. Pause - a swap
+        would trust the same sensor. True when the pause was queued."""
+        if self._rdm_empty_e is None or not toolhead_present or self._stuck_reported:
+            return False
+        handoff = getattr(self.manager, "spool_handoff", None)
+        path = float(getattr(handoff, "rdm_to_toolhead", 600.0))
+        try:
+            used = self._extruder_pos() - self._rdm_empty_e
+        except Exception:
+            return False
+        if used <= path + self.STUCK_MARGIN_MM:
+            return False
+        self._stuck_reported = True
+        self.gcode.respond_info(
+            f"ACE: toolhead sensor still reads filament {used:.0f} mm after T{tool}'s"
+            f" spool end passed the external sensor ({path:.0f} mm path) - the sensor"
+            f" is stuck, pausing")
+        self._queue_event("sensor_stuck", tool)
+        return True
+
+    def _handle_toolhead_sensor_stuck(self, tool_index):
+        """The queued pause for a stuck toolhead sensor."""
+        try:
+            self._pause_for_runout()
+            self.gcode.run_script_from_command(
+                'RESPOND TYPE=command MSG="action:prompt_begin Toolhead Sensor Stuck"')
+            self.gcode.run_script_from_command(
+                f'RESPOND TYPE=command MSG="action:prompt_text T{tool_index} ran out but the'
+                f' toolhead filament sensor still reads filament. Free the sensor lever,'
+                f' load a spool, then resume."')
+            self.gcode.run_script_from_command(
+                'RESPOND TYPE=command MSG="action:prompt_footer_button Resume|RESUME|primary"')
+            self.gcode.run_script_from_command(
+                'RESPOND TYPE=command MSG="action:prompt_footer_button Cancel Print|CANCEL_PRINT|error"')
+            self.gcode.run_script_from_command('RESPOND TYPE=command MSG="action:prompt_show"')
+        except Exception as e:
+            self.gcode.respond_info(f"ACE: stuck sensor handling error: {e}")
+        notify = getattr(self.endless_spool, "notify", None)
+        if callable(notify):
+            notify("runout", "ACE runout",
+                   f"Print paused: T{tool_index} ran out but the toolhead sensor is stuck")
 
     def _check_spool_handoff(self, tool):
         """External sensor present -> absent while printing: the spool's tail
@@ -205,11 +256,18 @@ class RunoutMonitor:
         if SENSOR_RDM not in getattr(self.manager, "sensors", {}):
             return
         rdm = self.manager.get_switch_state(SENSOR_RDM)
+        if rdm:
+            self._rdm_empty_e = None
+            self._stuck_reported = False
         if self._prev_rdm is True and rdm is False:
             self._rdm_false_count += 1
             if self._rdm_false_count < self.runout_debounce_count:
                 return  # keep prev True until confirmed
             self._rdm_false_count = 0
+            try:
+                self._rdm_empty_e = self._extruder_pos()
+            except Exception:
+                self._rdm_empty_e = None
             handoff = getattr(self.manager, "spool_handoff", None)
             if (handoff is not None and not handoff.is_active()
                     and not self.runout_handling_in_progress
@@ -460,6 +518,7 @@ class RunoutMonitor:
             if print_just_stopped:
                 self.gcode.respond_info("ACE: Print stopped/cancelled - resetting monitor baseline")
                 self._runout_defer = None
+                self._rdm_empty_e = None
                 self.prev_toolhead_sensor_state = None
                 self._runout_false_count = 0
                 self._reset_tangle_phase()
@@ -523,6 +582,8 @@ class RunoutMonitor:
                 self.prev_toolhead_sensor_state = current_sensor_state
                 self._runout_false_count = 0
                 return eventtime + 0.05
+            if self._check_toolhead_sensor_stuck(current_tool, current_sensor_state):
+                return eventtime + 0.2
 
             # ===== SV08: runout waiting for infill =====
             if self._runout_defer is not None:

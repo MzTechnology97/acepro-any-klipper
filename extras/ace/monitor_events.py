@@ -12,6 +12,7 @@ HANDLERS = {
     "runout": "_handle_runout_detected",
     "tangle": "_handle_tangle_detected",
     "dry_resume": "_handle_resume_without_filament",
+    "sensor_stuck": "_handle_toolhead_sensor_stuck",  # SV08
 }
 
 

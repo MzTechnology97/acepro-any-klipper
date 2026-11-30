@@ -228,6 +228,7 @@ class SpoolHandoff:
         if tool_map is not None:
             tool_map.redirect(frm, to)
         mgr.runout_monitor.prev_toolhead_sensor_state = mgr.get_switch_state(SENSOR_TOOLHEAD)
+        mgr.runout_monitor._rdm_empty_e = None   # new filament behind: not a dry toolhead
         mgr.record_stat("runout_swaps", 1)
         try:
             self.gcode.run_script(

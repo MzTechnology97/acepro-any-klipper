@@ -2109,6 +2109,20 @@ class AceInstance:
         except Exception:
             pass
 
+    def _stop_assist_on_empty(self, slot):
+        """SV08: feed assist off on a slot the ACE reports empty. Sent without
+        waiting (we are inside the status callback)."""
+        self._feed_assist_index = -1
+        self._feed_assist_topology_position = None
+        self._assist_off_empty = slot
+        self.state.set(f"ace_feed_assist_index_{self.instance_num}", -1)
+        self.gcode.respond_info(
+            f"ACE[{self.instance_num}]: slot {slot} ran out - feed assist off"
+            f" (nothing left to push)")
+        self.send_request(self.protocol.build_stop_feed_assist_request(slot),
+                          lambda response: None)
+        self._feed_assist_stop_sent_at = self.reactor.monotonic()
+
     def _log_device_state_change(self, info):
         """SV08: one klippy.log line whenever the device action or a slot status
         changes, so incidents (a preload mid-print, assist drops) can be put in
@@ -2221,6 +2235,20 @@ class AceInstance:
                         if (new_status == AceSlotStateMachineState.READY.value
                                 and idx != feed_assist_was_active):
                             filament_loaded = True
+
+                        # SV08: the assisted slot ran out - assist on an empty slot only
+                        # spins the feeder; a slot that reads ready again while it is
+                        # still the loaded tool gets its assist back.
+                        if (new_status == AceSlotStateMachineState.EMPTY.value
+                                and idx == self._feed_assist_index):
+                            self._stop_assist_on_empty(idx)
+                        elif (new_status == AceSlotStateMachineState.READY.value
+                                and idx == getattr(self, "_assist_off_empty", -1)):
+                            self._assist_off_empty = -1
+                            if (self.manager is not None and self.manager.state.get(
+                                    "ace_current_index", -1) == self.tool_offset + idx):
+                                self._pending_feed_assist_restore = idx
+                                self._feed_assist_restore_attempts = 0
 
                         # SV08 local patch: a spool just inserted is preloaded by the ACE
                         # firmware, which can push it past the splitter.
