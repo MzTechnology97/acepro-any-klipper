@@ -63,6 +63,7 @@ class AceInstance:
     # stale error from a previous attempt (the feed command clears it on the
     # device). Firmware needs ~16-18s to declare an error, so 2s loses nothing.
     FEED_ERROR_GRACE_S = 2.0
+    MAX_REFEEDS = 8  # SV08 local patch, see _feed_to_toolhead_with_extruder_assist
 
     # Material temperature defaults (from RFID tags)
     MATERIAL_TEMPS = {
@@ -116,6 +117,15 @@ class AceInstance:
         self.printer = printer
         self.reactor = printer.get_reactor()
         self.gcode = printer.lookup_object("gcode")
+        # SV08 local patch: park freshly preloaded spools behind the splitter (_schedule_preload_park)
+        self._preload_park_slots = set()
+        self._preload_rdm_before = {}
+        self.gcode.register_command(
+            f"_ACE_PARK_PRELOADED_{instance_num}", self._cmd_park_preloaded,
+            desc="Internal (SV08 patch): retract a preloaded slot until the external sensor clears")
+        self.gcode.register_command(
+            f"_ACE_RETRACT_ASYNC_{instance_num}", self._cmd_retract_async,
+            desc="Internal (SV08 patch): start an ACE retract without waiting (CUT_TIP park follow)")
         self.timeout_multiplier = ace_config["timeout_multiplier"]
         self.filament_runout_sensor_name_rdm = ace_config["filament_runout_sensor_name_rdm"]
         self.filament_runout_sensor_name_nozzle = ace_config["filament_runout_sensor_name_nozzle"]
@@ -1164,6 +1174,10 @@ class AceInstance:
 
         # Coordinated extruder nudges during ACE feed
         start_time = time.time()
+        # SV08 local patch: the ACE buffer stops the feed when the tip meets
+        # the BTT SFS lever; a fresh feed command gets it through.
+        refeeds = 0
+        ready_since = None
 
         while not self.manager.get_switch_state(SENSOR_TOOLHEAD):
             now = time.time()
@@ -1179,6 +1193,20 @@ class AceInstance:
                         f"slot {local_slot}: {slot_error}. Filament cannot "
                         f"advance - check spool, slot outlet and filament path."
                     )
+            if now - start_time > self.FEED_ERROR_GRACE_S and self._info.get("status") == "ready":
+                ready_since = ready_since or now
+                if now - ready_since > 1.5 and refeeds < self.MAX_REFEEDS:
+                    refeeds += 1
+                    self.gcode.respond_info(
+                        f"ACE[{self.instance_num}]: feed stopped before the toolhead sensor, "
+                        f"feeding again ({refeeds}/{self.MAX_REFEEDS})"
+                    )
+                    self.execute_feed_with_retries(local_slot, feed_length, feed_speed)
+                    start_time = time.time()
+                    ready_since = None
+                    continue
+            else:
+                ready_since = None
             if now - start_time > timeout_s:
                 self.gcode.respond_info(
                     f"ACE[{self.instance_num}]: Feed timeout for {feed_length}mm after {timeout_s} seconds"
@@ -1556,6 +1584,103 @@ class AceInstance:
             self.dwell(poll_interval)
 
         return None
+
+    # --- SV08 local patch: park preloaded spools behind the splitter ---------------
+    # The ACE firmware preloads an inserted spool by a fixed distance. On the SV08
+    # (about 700 mm ACE -> splitter) it ends past the splitter and the external
+    # (RDM) sensor, blocking the shared tube. With no tool loaded, pull that slot
+    # back until the RDM sensor clears, then rdm_overshoot_length more.
+    PRELOAD_PARK_DELAY_S = 3.0
+    PRELOAD_PARK_MAX_TRIES = 40  # x PRELOAD_PARK_DELAY_S while the ACE is still preloading
+    PRELOAD_PARK_MAX_LENGTH = 1200.0  # mm pulled at most before the RDM sensor clears
+
+    def _preload_rdm_state(self):
+        """True when the RDM or the toolhead sensor already sees filament."""
+        try:
+            mgr = self.manager
+            if not mgr:
+                return False
+            rdm = mgr.has_rdm_sensor() and mgr.get_instant_switch_state(SENSOR_RDM)
+            return bool(rdm or mgr.get_instant_switch_state(SENSOR_TOOLHEAD))
+        except Exception:
+            return False
+
+    def _note_preload_start(self, slot):
+        self._preload_rdm_before.setdefault(slot, self._preload_rdm_state())
+
+    def _schedule_preload_park(self, slot):
+        if slot in self._preload_park_slots:
+            return
+        # Filament already in the RDM or toolhead sensor before this spool arrived: not this slot's.
+        if self._preload_rdm_before.pop(slot, self._preload_rdm_state()):
+            return
+        self._preload_park_slots.add(slot)
+        tries = {"n": 0}
+
+        def check(eventtime):
+            try:
+                mgr = self.manager
+            except Exception:
+                mgr = None
+            if (mgr is None or not mgr.has_rdm_sensor() or self._manager_toolchange_in_progress()
+                    or mgr.state.get("ace_current_index", -1) != -1):
+                self._preload_park_slots.discard(slot)
+                return self.reactor.NEVER
+            slots = self._info.get("slots") or []
+            slot_status = slots[slot].get("status") if slot < len(slots) else None
+            if self._info.get("status") != "ready" or slot_status != "ready":
+                tries["n"] += 1
+                if tries["n"] <= self.PRELOAD_PARK_MAX_TRIES:
+                    return eventtime + self.PRELOAD_PARK_DELAY_S
+                self._preload_park_slots.discard(slot)
+                return self.reactor.NEVER
+            self._preload_park_slots.discard(slot)
+            if mgr.get_instant_switch_state(SENSOR_RDM):
+                self.reactor.register_callback(lambda e: self._run_preload_park(slot))
+            return self.reactor.NEVER
+
+        self.reactor.register_timer(check, self.reactor.monotonic() + self.PRELOAD_PARK_DELAY_S)
+
+    def _cmd_retract_async(self, gcmd):
+        """Start an unwind on the ACE and return at once, so the extruder move that follows
+        in the macro runs together with it (CUT_TIP final park retract)."""
+        slot = gcmd.get_int("SLOT", minval=0, maxval=self.SLOT_COUNT - 1)
+        length = gcmd.get_float("LENGTH", above=0.)
+        speed = gcmd.get_float("SPEED", self.retract_speed, above=0.)
+        if self._is_slot_empty(slot):
+            return
+        if self._feed_assist_index == slot:
+            self._disable_feed_assist(slot)
+        request = self.protocol.build_unwind_filament_request(slot, int(round(length)), int(round(speed)))
+        self.gcode.respond_info(
+            f"ACE[{self.instance_num}]: slot {slot} follows the tip forming park retract "
+            f"({length:.0f} mm at {speed:.0f} mm/s)")
+        self.send_request(request, lambda response: None)
+
+    def _run_preload_park(self, slot):
+        try:
+            self.gcode.run_script(f"_ACE_PARK_PRELOADED_{self.instance_num} SLOT={slot}")
+        except Exception as e:
+            logging.exception("ACE preload park failed")
+            self.gcode.respond_info(f"ACE[{self.instance_num}]: preload park of slot {slot} failed: {e}")
+
+    def _cmd_park_preloaded(self, gcmd):
+        slot = gcmd.get_int("SLOT", minval=0, maxval=self.SLOT_COUNT - 1)
+        mgr = self.manager
+        if self._manager_toolchange_in_progress() or mgr.state.get("ace_current_index", -1) != -1:
+            gcmd.respond_info(f"ACE[{self.instance_num}]: preload park of slot {slot} skipped: a tool is loaded")
+            return
+        if not mgr.get_instant_switch_state(SENSOR_RDM):
+            return
+        gcmd.respond_info(
+            f"ACE[{self.instance_num}]: slot {slot} was preloaded past the external sensor, pulling it back "
+            f"behind the splitter (distance past the sensor = RDM clear time x {self.retract_speed:.0f} mm/s)")
+        ok = self.rmd_triggered_unload_slot(mgr, slot, length=self.PRELOAD_PARK_MAX_LENGTH,
+                                            overshoot_length=self.rdm_overshoot_length)
+        if ok:
+            self.set_slot_park_state(slot, SLOT_PARK_STATE_PARKED)
+        gcmd.respond_info(f"ACE[{self.instance_num}]: slot {slot} " +
+                          ("parked behind the splitter" if ok else "NOT parked: the external sensor did not clear"))
 
     def rmd_triggered_unload_slot(self, manager, slot, length, overshoot_length):
         """Unload slot with RDM sensor monitoring during retraction.
@@ -2069,6 +2194,17 @@ class AceInstance:
                                 and idx != feed_assist_was_active):
                             filament_loaded = True
 
+                        # SV08 local patch: a spool just inserted is preloaded by the ACE
+                        # firmware, which can push it past the splitter.
+                        if (old_status == AceSlotStateMachineState.EMPTY.value
+                                and new_status != AceSlotStateMachineState.EMPTY.value):
+                            self._note_preload_start(idx)
+                        if new_status == AceSlotStateMachineState.READY.value and old_status in (
+                                AceSlotStateMachineState.EMPTY.value,
+                                AceSlotStateMachineState.PRELOAD.value,
+                                AceSlotStateMachineState.IDENTIFYING.value):
+                            self._schedule_preload_park(idx)
+
                         # Log the state transition
                         if (
                             old_status == AceSlotStateMachineState.EMPTY.value
@@ -2130,13 +2266,9 @@ class AceInstance:
                             self.inventory[idx].pop(key, None)
                         self._pending_rfid_queries.discard(idx)
 
-                        # If NOT printing/paused, also clear material/color/temp to defaults
-                        # (For endless spool/runout during printing, we preserve this info)
-                        if not self._is_printing_or_paused():
-                            updated_material = ""
-                            updated_color = [0, 0, 0]
-                            updated_temp = 0
-                            inventory_changed = True  # Force persistence update
+                        # SV08 local patch: keep material/color/temp when a slot goes empty.
+                        # The ACE briefly reports empty after an unload, and a refilled slot
+                        # (endless spool) usually holds the same material - upstream cleared it.
 
                         # Authoritative check: if this slot is recorded as the
                         # active/loaded tool (ace_current_index) but the ACE

@@ -1665,6 +1665,17 @@ class AceManager:
 
         tool_for_temp = tool_index if tool_index >= 0 else current_tool_index
         if prepare_toolhead:
+            # SV08 local patch: feed assist off before tip forming, it pushed the filament
+            # forward while the tip forming moves pulled it back.
+            if tool_index >= 0:
+                fa_inst_num = get_instance_from_tool(tool_index)
+                if fa_inst_num >= 0:
+                    fa_inst = self.instances[fa_inst_num]
+                    fa_slot = tool_index - fa_inst.tool_offset
+                    if fa_inst._feed_assist_index == fa_slot:
+                        self.gcode.respond_info(
+                            f"ACE: Disabling feed assist on slot {fa_slot} before tip forming")
+                        fa_inst._disable_feed_assist(fa_slot)
             self.gcode.respond_info("ACE: Preparing toolhead")
             self.prepare_toolhead_for_filament_retraction(tool_index=tool_for_temp)
 
@@ -1815,12 +1826,13 @@ class AceManager:
                     )
                 else:
                     # Start extruder retraction (10% faster for slack)
-                    self._extruder_move(-abs(retract_length), retract_speed * 1.10, wait_for_move_end=False)
-                    # Hand it to the stepper now instead of sitting in look-ahead
-                    self._start_queued_toolhead_moves()
-                    # Give the extruder a head start so it has hold of the
-                    # filament before the ACE begins pulling.
-                    self.reactor.pause(self.reactor.monotonic() + 0.25)
+                    # SV08 local patch: synchronized unload. The ACE follows the extruder at the
+                    # same speed for the whole extruder retract (upstream: ACE 0.25 s in at ~5x the
+                    # speed, tugging against the gears; first SV08 patch: ACE idle, holding the
+                    # filament and braking the extruder). The ACE then pulls the rest below.
+                    self.execute_coordinated_retraction(
+                        abs(retract_length), retract_speed, retract_speed * 60, tool_index)
+                    self._wait_toolhead_move_finished()
 
                     # Start ACE retraction — use the RDM early stop only when the
                     # RDM actually sees filament right now.  Its callback stops the
