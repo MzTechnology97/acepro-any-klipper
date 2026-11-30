@@ -4,44 +4,38 @@ from unittest.mock import Mock, patch
 
 from ace.config import ACE_INSTANCES, SENSOR_RDM
 from ace.runout_monitor import RunoutMonitor
-from ace.spool_handoff import GEARS_PAST_SENSOR_MM, MAX_TOOLHEAD_GAP_MM, SpoolHandoff, follow_step
+from ace.spool_handoff import GEARS_PAST_SENSOR_MM, MAX_TOOLHEAD_GAP_MM, SpoolHandoff, joint_step
 from test_chain_stats import make_spool
 
 
 def state(**kw):
-    h = {"tip": 0.0, "sensor_at": None, "gap_from": None, "rdm_to_toolhead": 630.0}
+    h = {"sensor_at": None, "gap_from": None, "arrived_at": 0.0, "rdm_to_toolhead": 630.0}
     h.update(kw)
     return h
 
 
-class TestFollowStep(unittest.TestCase):
-    def test_catches_up_and_keeps_a_gap(self):
-        self.assertEqual(follow_step(state(), 50.0, True), 48.0)
-        self.assertEqual(follow_step(state(tip=47.0), 50.0, True), 0)   # 1 mm: wait
+class TestJointStep(unittest.TestCase):
+    def test_waits_while_the_old_tail_is_before_the_toolhead(self):
+        self.assertIsNone(joint_step(state(), 300.0, True))
 
-    def test_toolhead_sensor_recalibrates(self):
-        h = state(tip=590.0)
-        follow_step(h, 600.0, False)             # tail leaves the toolhead sensor
+    def test_gap_at_the_toolhead_sensor_recalibrates(self):
+        h = state()
+        joint_step(h, 600.0, False)              # tail leaves the toolhead sensor
         self.assertEqual(h["gap_from"], 600.0)
-        follow_step(h, 606.0, True)              # new tip arrives there
-        self.assertEqual(h["sensor_at"], 600.0)
-        self.assertEqual(h["tip"], 600.0)
-        self.assertIsNone(h["gap_from"])
+        joint_step(h, 606.0, True)               # new tip arrives there
+        self.assertEqual((h["sensor_at"], h["arrived_at"], h["gap_from"]), (600.0, 606.0, None))
+        self.assertIsNone(joint_step(h, 606.0 + GEARS_PAST_SENSOR_MM - 1, True))
+        self.assertEqual(joint_step(h, 606.0 + GEARS_PAST_SENSOR_MM, True), "done")
 
     def test_lost_when_the_tip_never_arrives(self):
-        h = state(tip=590.0)
-        follow_step(h, 600.0, False)
-        self.assertEqual(follow_step(h, 600.0 + MAX_TOOLHEAD_GAP_MM + 1, False), "lost")
+        h = state()
+        joint_step(h, 600.0, False)
+        self.assertIsNone(joint_step(h, 600.0 + MAX_TOOLHEAD_GAP_MM, False))
+        self.assertEqual(joint_step(h, 600.0 + MAX_TOOLHEAD_GAP_MM + 1, False), "lost")
 
-    def test_done_in_the_gears(self):
-        h = state(tip=600.0 + GEARS_PAST_SENSOR_MM, sensor_at=600.0)
-        self.assertEqual(follow_step(h, 645.0, True), "done")
-        h = state(tip=600.0 + GEARS_PAST_SENSOR_MM - 1, sensor_at=600.0)
-        self.assertNotEqual(follow_step(h, 645.0, True), "done")
-
-    def test_done_without_a_visible_gap_uses_the_measured_length(self):
-        h = state(tip=630.0 + GEARS_PAST_SENSOR_MM)
-        self.assertEqual(follow_step(h, 675.0, True), "done")
+    def test_tight_joint_uses_the_measured_length(self):
+        self.assertIsNone(joint_step(state(), 630.0 + GEARS_PAST_SENSOR_MM - 1, True))
+        self.assertEqual(joint_step(state(), 630.0 + GEARS_PAST_SENSOR_MM, True), "done")
 
 
 class TestStart(unittest.TestCase):

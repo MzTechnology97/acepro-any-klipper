@@ -2,20 +2,19 @@
 
 The external (RDM) sensor sits after the splitter. When it reports the end of
 the printing spool during a print, the tail has already cleared the splitter,
-so an identical ready spool can be fed through it and follow the old tail:
+so an identical ready spool can be fed through it and pushed against the tail:
 
 1. feed the new slot until the external sensor sees it again;
-2. follow the tail with commanded feeds that match what the extruder used,
-   LAG_MM behind it (room for retractions) - the ACE1 assist only pushes
-   filament the extruder pulls, it would not chase a loose tail;
-3. the toolhead sensor tells where the tail really was: when the new tip
-   reaches it, the position estimate is corrected;
-4. once the new filament is GEARS_PAST_SENSOR_MM past the toolhead sensor it
-   is in the gears: feed assist moves to the new slot and the tool switches.
+2. feed assist on the new slot: the ACE pushes until the slot's buffer meets
+   the resistance of the old tail, and pushes again as the extruder uses it;
+3. the toolhead sensor shows the joint go by: once the old tail is
+   GEARS_PAST_SENSOR_MM past it, the new filament is in the gears and the
+   tool switches to the new slot.
 
-No tool change, purge or pause. If the new spool cannot be fed, or does not
-reach the toolhead sensor in time, the normal runout path takes over (the
-in-place swap or a pause).
+No tool change, purge or pause. If the new spool cannot be fed, or the
+toolhead sensor stays empty for MAX_TOOLHEAD_GAP_MM of extrusion, the new
+spool is pulled back and the normal runout path takes over (the in-place
+swap, or a pause).
 """
 
 import logging
@@ -23,8 +22,6 @@ import logging
 from .config import SENSOR_RDM, SENSOR_TOOLHEAD, get_ace_instance_and_slot_for_tool
 from .intake_gated import PATHS_SHARED
 
-LAG_MM = 2.0                  # kept behind the old tail, for retractions
-MIN_FEED_MM = 2.0             # smaller steps wait for the next tick
 TICK_S = 0.4
 GEARS_PAST_SENSOR_MM = 40.0   # toolhead sensor -> well into the extruder gears
 MAX_TOOLHEAD_GAP_MM = 25.0    # toolhead sensor empty this long: the new tip did not arrive
@@ -91,8 +88,8 @@ class SpoolHandoff:
             "from": from_tool, "to": to_tool,
             "inst_from": inst_from, "slot_from": slot_from,
             "inst": inst_to, "slot": slot_to,
-            "e0": self._extruded(), "tip": 0.0, "phase": "feed",
-            "sensor_at": None, "gap_from": None, "pending": False,
+            "e0": self._extruded(), "phase": "feed",
+            "sensor_at": None, "gap_from": None, "arrived_at": 0.0,
             "rdm_to_toolhead": self.rdm_to_toolhead,
         }
         self.gcode.respond_info(
@@ -112,15 +109,19 @@ class SpoolHandoff:
             inst = h["inst"]
             inst._feed_filament_to_verification_sensor(
                 h["slot"], SENSOR_RDM, inst.parkposition_to_rdm_length + 50)
+            if self.active is not h:
+                return
+            # the slot's buffer keeps it pushed against the old tail
+            inst._enable_feed_assist(h["slot"])
         except Exception as e:
-            self.abort(f"feeding T{h['to']} to the external sensor failed: {e}",
+            self.abort(f"feeding T{h['to']} behind T{h['from']} failed: {e}",
                        retract_new=True)
             return
         if self.active is not h:
             return
-        h["phase"] = "follow"
+        h["phase"] = "assist"
         self.gcode.respond_info(
-            f"ACE: T{h['to']} at the external sensor, following T{h['from']}'s tail")
+            f"ACE: T{h['to']} pushed against T{h['from']}'s tail (feed assist)")
         self._timer = self.reactor.register_timer(self._tick, self.reactor.NOW)
 
     def _tick(self, eventtime):
@@ -140,7 +141,7 @@ class SpoolHandoff:
             logging.warning(f"ACE: spool handoff tick failed: {e}")
             return eventtime + TICK_S
 
-        step = follow_step(h, tail, at_toolhead)
+        step = joint_step(h, tail, at_toolhead)
         if step == "lost":
             self.abort(f"T{h['to']} did not reach the toolhead sensor within"
                        f" {MAX_TOOLHEAD_GAP_MM:g} mm", retract_new=True, fallback=True)
@@ -149,37 +150,13 @@ class SpoolHandoff:
             h["phase"] = "finish"
             self.reactor.register_callback(self._finish)
             return self.reactor.NEVER
-        if step > 0 and not h["pending"]:
-            self._feed(h, step)
         return eventtime + TICK_S
-
-    def _feed(self, h, length):
-        inst = h["inst"]
-        length = int(length)  # whole mm for the firmware; the rest goes with the next step
-        if length <= 0:
-            return
-        h["pending"] = True
-
-        def callback(response):
-            h["pending"] = False
-            if response and response.get("code") == 0:
-                h["tip"] += length
-            else:
-                logging.info(f"ACE: handoff feed of {length} mm not accepted: {response}")
-
-        inst.send_request(
-            inst.protocol.build_feed_filament_request(h["slot"], length, inst.feed_speed),
-            callback)
 
     def _finish(self, _eventtime):
         h = self.active
         if h is None:
             return
         frm, to = h["from"], h["to"]
-        try:
-            h["inst"]._enable_feed_assist(h["slot"])
-        except Exception as e:
-            logging.warning(f"ACE: handoff feed assist on T{to} failed: {e}")
         self.active = None
         mgr = self.manager
         mgr.state.set("ace_current_index", to)
@@ -227,10 +204,14 @@ class SpoolHandoff:
                 pause_resume.send_pause_command()
 
         def later(_eventtime):
+            inst = h["inst"]
             if retract_new:
                 try:
-                    h["inst"]._smart_unload_slot(
-                        h["slot"], length=h["tip"] + h["inst"].parkposition_to_rdm_length + 50)
+                    if inst._feed_assist_index == h["slot"]:
+                        inst._disable_feed_assist(h["slot"])
+                    inst._smart_unload_slot(
+                        h["slot"],
+                        length=h["rdm_to_toolhead"] + inst.parkposition_to_rdm_length + 100)
                 except Exception as e:
                     self.gcode.respond_info(f"ACE: pulling T{h['to']} back failed: {e}")
             if fallback:
@@ -240,24 +221,24 @@ class SpoolHandoff:
         self.reactor.register_callback(later)
 
 
-def follow_step(h, tail, at_toolhead):
-    """One follow tick. `tail`: mm the old tail moved past the external sensor;
-    `h["tip"]`: mm the new tip is past it. Returns "done", "lost", or the mm to
-    feed now (0 = nothing). Updates the toolhead-sensor calibration in h."""
+def joint_step(h, tail, at_toolhead):
+    """One tick while the new spool rides on feed assist behind the old tail.
+    `tail`: mm the old tail moved past the external sensor. Returns "done",
+    "lost" or None, and records in h where the toolhead sensor really is."""
     if not at_toolhead:
         if h["gap_from"] is None:
             h["gap_from"] = tail          # the tail just left the toolhead sensor
         elif tail - h["gap_from"] > MAX_TOOLHEAD_GAP_MM:
             return "lost"
-    elif h["gap_from"] is not None:
+        return None
+    if h["gap_from"] is not None:
         # the new tip reached the toolhead sensor, where the tail was at gap_from
         h["sensor_at"] = h["gap_from"]
-        h["tip"] = max(h["tip"], h["gap_from"])
+        h["arrived_at"] = tail
         h["gap_from"] = None
-    # a tight follow may never show a gap at the toolhead sensor: then the
-    # measured external sensor -> toolhead sensor length stands in for it
+    # a tight joint may never show a gap: then the measured external sensor ->
+    # toolhead sensor length tells where the sensor is
     sensor = h["sensor_at"] if h["sensor_at"] is not None else h["rdm_to_toolhead"]
-    if at_toolhead and h["gap_from"] is None and h["tip"] >= sensor + GEARS_PAST_SENSOR_MM:
+    if tail >= sensor + GEARS_PAST_SENSOR_MM and tail - h["arrived_at"] >= GEARS_PAST_SENSOR_MM:
         return "done"
-    want = tail - LAG_MM - h["tip"]
-    return want if want >= MIN_FEED_MM else 0
+    return None
