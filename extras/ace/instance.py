@@ -2227,6 +2227,11 @@ class AceInstance:
                         if (old_status == AceSlotStateMachineState.EMPTY.value
                                 and new_status != AceSlotStateMachineState.EMPTY.value):
                             self._note_preload_start(idx)
+                            # a spool was inserted: endless spool may use it again
+                            try:
+                                self.manager.endless_spool.clear_unusable(self.tool_offset + idx)
+                            except Exception:
+                                pass
                         if new_status == AceSlotStateMachineState.READY.value and old_status in (
                                 AceSlotStateMachineState.EMPTY.value,
                                 AceSlotStateMachineState.PRELOAD.value,

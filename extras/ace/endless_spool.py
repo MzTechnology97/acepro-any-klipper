@@ -36,6 +36,25 @@ class EndlessSpool:
         self.gcode = gcode
         self.manager = manager
         self.reactor = printer.get_reactor()
+        # SV08: spools that failed to feed (an empty spool whose end is still in
+        # the slot reads 'ready'), skipped until refilled or the print ends.
+        self._unusable = set()
+
+    def mark_unusable(self, tool):
+        if tool is not None and tool >= 0 and tool not in self._unusable:
+            self._unusable.add(tool)
+            self.gcode.respond_info(
+                f"ACE: T{tool} could not be fed - skipped by endless spool until it is"
+                f" refilled or the print ends")
+
+    def clear_unusable(self, tool=None):
+        if tool is None:
+            self._unusable.clear()
+        else:
+            self._unusable.discard(tool)
+
+    def is_usable(self, tool):
+        return tool not in self._unusable
 
     def get_match_mode(self):
         """
@@ -127,9 +146,10 @@ class EndlessSpool:
             if not cand_ace:
                 continue
             status = cand_ace.inventory[local_slot].get("status")
-            if status != "ready":
+            if status != "ready" or not self.is_usable(cand):
                 logging.info(
-                    f"ACE: Chain candidate T{cand} skipped - status={status} (need 'ready')")
+                    f"ACE: Chain candidate T{cand} skipped - status={status}"
+                    f"{'' if self.is_usable(cand) else ', failed to feed'} (need 'ready')")
                 continue
             logging.info(f"ACE: Chain match: T{current_tool} -> T{cand}")
             return cand
@@ -214,6 +234,9 @@ class EndlessSpool:
                 logging.info(
                     f"ACE: T{candidate_tool} skipped - status={cand_status} (need 'ready')"
                 )
+                continue
+            if not self.is_usable(candidate_tool):
+                logging.info(f"ACE: T{candidate_tool} skipped - failed to feed in this print")
                 continue
 
             # In "next" mode we ignore material/color and take the first ready slot
@@ -374,14 +397,14 @@ class EndlessSpool:
             return None
         return material, tuple((inv or {}).get("color") or ())
 
-    @staticmethod
-    def _ready_slots():
+    def _ready_slots(self):
         """(tool, inventory) of every slot holding a ready spool."""
         out = []
         for inst_num, ace in sorted(ACE_INSTANCES.items()):
             for local, inv in enumerate(ace.inventory):
-                if (inv or {}).get("status") == "ready":
-                    out.append((get_tool_offset(inst_num) + local, inv))
+                tool = get_tool_offset(inst_num) + local
+                if (inv or {}).get("status") == "ready" and self.is_usable(tool):
+                    out.append((tool, inv))
         return out
 
     def _ordered(self, tools, first=None):
@@ -498,6 +521,8 @@ class EndlessSpool:
                     self.gcode.respond_info(
                         f"ACE: Tool change attempt {swap_attempt + 1} failed: {load_error}"
                     )
+                    # SV08: the ACE keeps reporting an empty spool's end as 'ready'
+                    self.mark_unusable(current_target_tool)
 
                     # If this was the last attempt, don't try recovery
                     if swap_attempt >= max_swap_attempts - 1:

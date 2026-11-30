@@ -147,6 +147,8 @@ class SpoolHandoff:
                 if self.active is not h:
                     return
                 if attempt == attempts:
+                    # most likely an empty spool whose end still sits in the slot
+                    self.manager.endless_spool.mark_unusable(h["to"])
                     raise RuntimeError(
                         f"it did not reach the external sensor in {attempts} attempts")
                 self.gcode.respond_info(

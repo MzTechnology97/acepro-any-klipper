@@ -79,6 +79,27 @@ class TestRunoutOrder(unittest.TestCase):
             INSTANCE_MANAGERS.clear()
 
 
+class TestUnusableSpools(unittest.TestCase):
+    """An empty spool whose end is still in the slot reads 'ready': once it fails
+    to feed it is skipped until refilled or the print ends."""
+
+    def tearDown(self):
+        ACE_INSTANCES.clear()
+
+    def test_failed_spool_is_skipped_then_cleared(self):
+        manager, es = make_spool()
+        es.gcode = Mock()
+        es.set_chain(0, [1, 2])
+        self.assertEqual(es.find_exact_match(0), 1)
+        es.mark_unusable(1)
+        self.assertEqual(es.find_exact_match(0), 2)       # chain skips it
+        es.clear_chains()
+        self.assertEqual(es.find_exact_match(0), 2)       # slot order skips it
+        self.assertNotIn(1, [t for t, _ in es._ready_slots()])
+        es.clear_unusable(1)
+        self.assertEqual(es.find_exact_match(0), 1)
+
+
 class TestPreferLoaded(unittest.TestCase):
     def tearDown(self):
         ACE_INSTANCES.clear()

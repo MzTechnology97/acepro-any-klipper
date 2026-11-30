@@ -345,6 +345,11 @@ class RunoutMonitor:
                         self.gcode.respond_info("ACE: Tool map cleared (print finished)")
                 except Exception as e:
                     logging.warning(f"ACE: tool map clear failed: {e}")
+            if raw_print_state not in ("printing", "paused"):
+                # SV08: spools skipped for failing to feed get another chance
+                clear = getattr(self.endless_spool, "clear_unusable", None)
+                if callable(clear):
+                    clear()
             # Resume safety net: re-verify feed assist on the loaded tool.
             # An ACE power cycle or klippy restart while paused can silently
             # lose feed assist — resuming then prints nothing (ACE2 clamps
