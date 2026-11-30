@@ -181,6 +181,9 @@ class AssistDiagnostics:
         last = ", ".join(f"{ev['event']}@{ev['tick']}" for ev in events[-6:]) or "none"
         link = st.get("link")
         link_txt = ""
+        fa = (getattr(self.instance, "_info", None) or {}).get("feed_assist")
+        if isinstance(fa, dict):
+            link_txt += (f"; assist {fa.get('phase')}, last stop {fa.get('last_stop_reason')}")
         if link:
             logging.info(f"{tag}: link {link}")
             link_txt = (f"; frames ok {link['crc_valid']}, bad CRC {link['crc_invalid']},"
@@ -201,6 +204,10 @@ class AssistDiagnostics:
                 return False
             self._last = now
             tag = f"ACE[{inst.instance_num}] diag ({reason})"
+            # fa_arm_status firmware: the latest get_status feed_assist object
+            fa = (getattr(inst, "_info", None) or {}).get("feed_assist")
+            if isinstance(fa, dict):
+                logging.info(f"{tag}: feed_assist status {fa}")
             # the serial manager calls back with response= as a keyword
             if events_ok and self._pages():
                 self._request_page(tag, {"events": []}, 0)

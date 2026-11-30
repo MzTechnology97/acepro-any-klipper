@@ -673,8 +673,11 @@ class AceInstance:
 
         def callback(response):
             if self._feed_assist_start_accepted(response):
+                armed = (response.get("result") or {}).get("armed")
                 self.gcode.respond_info(
                     f"ACE[{self.instance_num}]: Feed assist enabled on slot {slot_index}"
+                    # fa_arm_status firmware: accepted while the selector still moves
+                    + (" (accepted, selector still moving - not armed yet)" if armed is False else "")
                 )
                 self.state.set(
                     f"ace_feed_assist_index_{self.instance_num}",
