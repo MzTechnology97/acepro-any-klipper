@@ -2109,6 +2109,21 @@ class AceInstance:
         except Exception:
             pass
 
+    def _log_device_state_change(self, info):
+        """SV08: one klippy.log line whenever the device action or a slot status
+        changes, so incidents (a preload mid-print, assist drops) can be put in
+        order afterwards. Feed assist slot and count go along as context."""
+        sig = (info.get("status"), info.get("action"),
+               tuple((s.get("index"), s.get("status")) for s in info.get("slots") or []))
+        if sig == getattr(self, "_last_device_sig", None):
+            return
+        self._last_device_sig = sig
+        logging.info(
+            f"ACE[{self.instance_num}]: device {sig[0]}/{sig[1]}, slots "
+            + " ".join(f"{i}:{st}" for i, st in sig[2])
+            + f", assist slot {self._feed_assist_index}"
+            f" count {info.get('feed_assist_count')}")
+
     def _status_update_callback(self, response):
         """Handle status updates from ACE hardware."""
         inventory_changed = False
@@ -2129,6 +2144,7 @@ class AceInstance:
 
         if response and "result" in response:
             self._info = response["result"]
+            self._log_device_state_change(self._info)
             # _info now reflects real device state (the initialized default
             # reports every slot 'empty') — gates skipping actions on
             # device-reported emptiness may trust it from here on.
