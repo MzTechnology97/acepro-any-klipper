@@ -40,6 +40,7 @@ import logging
 from . import monitor_events
 
 from .config import (
+    SENSOR_RDM,
     SENSOR_RUNOUT,
     SLOTS_PER_ACE,
     get_instance_from_tool,
@@ -194,6 +195,29 @@ class RunoutMonitor:
         # SV08: runout waiting for infill: (tool, extruder position) or None
         self._runout_defer = None
         self._sd_feature = ""
+        # SV08: external (RDM) sensor edge for the spool handoff
+        self._prev_rdm = None
+        self._rdm_false_count = 0
+
+    def _check_spool_handoff(self, tool):
+        """External sensor present -> absent while printing: the spool's tail
+        passed the splitter; queue an identical spool behind it."""
+        if SENSOR_RDM not in getattr(self.manager, "sensors", {}):
+            return
+        rdm = self.manager.get_switch_state(SENSOR_RDM)
+        if self._prev_rdm is True and rdm is False:
+            self._rdm_false_count += 1
+            if self._rdm_false_count < self.runout_debounce_count:
+                return  # keep prev True until confirmed
+            self._rdm_false_count = 0
+            handoff = getattr(self.manager, "spool_handoff", None)
+            if (handoff is not None and not handoff.is_active()
+                    and not self.runout_handling_in_progress
+                    and self.manager.state.get("ace_endless_spool_enabled", False)):
+                handoff.start(tool)
+        else:
+            self._rdm_false_count = 0
+        self._prev_rdm = rdm
 
     def _install_sd_observer(self):
         sd = self.printer.lookup_object("virtual_sdcard", None)
@@ -414,6 +438,7 @@ class RunoutMonitor:
         if not self.runout_detection_active or self.manager.toolchange_in_progress:
             if self.manager.toolchange_in_progress:
                 self._runout_defer = None  # a tool change replaced the tool that ran out
+            self._prev_rdm = None  # loads and unloads move filament past the external sensor
             self._reset_tangle_phase()
             return eventtime + 0.2
 
@@ -451,6 +476,7 @@ class RunoutMonitor:
 
             # PAUSED or NOT PRINTING - sleep/relax monitoring
             if raw_print_state == "paused" or not is_printing:
+                self._prev_rdm = None
                 self.prev_toolhead_sensor_state = None
                 self._runout_false_count = 0
                 self._reset_tangle_phase()
@@ -482,6 +508,15 @@ class RunoutMonitor:
                 except Exception as e:
                     self.gcode.respond_info(f"ACE: Could not sync macro state: {e}")
 
+                return eventtime + 0.05
+
+            # ===== SV08: spool handoff - external sensor edge, and while it runs it
+            # owns the toolhead sensor (the old tail passes it on purpose) =====
+            self._check_spool_handoff(current_tool)
+            handoff = getattr(self.manager, "spool_handoff", None)
+            if handoff is not None and handoff.is_active():
+                self.prev_toolhead_sensor_state = current_sensor_state
+                self._runout_false_count = 0
                 return eventtime + 0.05
 
             # ===== SV08: runout waiting for infill =====

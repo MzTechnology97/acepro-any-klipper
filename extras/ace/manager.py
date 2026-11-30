@@ -44,6 +44,7 @@ from .instance import AceInstance
 from .ace2_bus import Ace2BusSession
 from .endless_spool import EndlessSpool
 from .runout_monitor import RunoutMonitor
+from .spool_handoff import SpoolHandoff
 from .idle_assist import IdleFeedAssist
 from .moonraker_lane_sync import MoonrakerLaneSyncAdapter
 from .tool_map import ToolMap
@@ -338,6 +339,10 @@ class AceManager:
             tangle_pump_time_hard=self.ace_config.get(
                 "tangle_pump_time_hard", 8.0),
         )
+        # SV08: queue an identical spool behind a running-out one (spool_handoff.py)
+        self.spool_handoff = SpoolHandoff(
+            self, self.ace_config.get("spool_handoff", False),
+            self.ace_config.get("spool_handoff_rdm_to_toolhead", 600.))
 
         self.toolchange_in_progress = False
         self.toolchange_phase = ""
@@ -3772,6 +3777,7 @@ class AceManager:
                 "runout_order": self.endless_spool.get_runout_order(),
                 "runout_groups": self.endless_spool.runout_groups(),
                 "runout": self.endless_spool.runout_status(),
+                "spool_handoff": self.spool_handoff.status(),
                 "stats": self.stats_status(),
                 "lanes": self._moonraker_lane_sync.lane_entries(),
                 "lane_sync_enabled": bool(self._moonraker_lane_sync.enabled),

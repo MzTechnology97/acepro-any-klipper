@@ -240,6 +240,11 @@ def read_ace_config(config):
     # is in the gear and the old piece goes out with the purge. 0: none.
     ace_config["runout_reload_length"] = max(
         0., config.getfloat("runout_reload_length", 0.))
+    # SV08 spool handoff (spool_handoff.py): when the external sensor after the
+    # splitter sees a spool end, queue an identical spool behind the tail.
+    ace_config["spool_handoff"] = config.getboolean("spool_handoff", False)
+    ace_config["spool_handoff_rdm_to_toolhead"] = config.getfloat(
+        "spool_handoff_rdm_to_toolhead", 600., minval=0.)
     # Extra attempts when a load does not reach the toolhead sensor.
     ace_config["toolhead_load_retries"] = max(0, config.getint("toolhead_load_retries", 0))
     ace_config["toolhead_slow_loading_speed"] = config.getint("toolhead_slow_loading_speed", 5)
