@@ -206,6 +206,7 @@ class TestManagerTMacro(unittest.TestCase):
         manager.register_tool_macros(0)
         self.assertIn("T0", registered)
         manager.tool_map.resolve = Mock(return_value=3)
+        manager.endless_spool.prefer_loaded = lambda tool, gcmd=None: tool  # no identical spool loaded
         with patch("ace.commands.cmd_ACE_CHANGE_TOOL") as change:
             registered["T0"](Mock())
         self.assertEqual(change.call_args[0][2], 3)

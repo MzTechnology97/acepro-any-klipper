@@ -48,6 +48,27 @@ from .config import (
     ACE_INSTANCES,
 )
 
+# SV08 (K2-OpenHost): a confirmed runout with endless spool on waits for the
+# next infill feature (";TYPE:...infill" in the file) for at most this much
+# extrusion, so the swap blemish lands in infill. K2 uses runout_distance 5.
+RUNOUT_INFILL_DEFER_MM = 5.0
+
+
+class _SDLineObserver:
+    """Wraps virtual_sdcard's gcode object to see each file line (comments
+    included) before it runs, as K2-OpenHost's _VirtualSDGCodeObserver."""
+
+    def __init__(self, gcode, monitor):
+        self._gcode = gcode
+        self._monitor = monitor
+
+    def run_script(self, script):
+        self._monitor._observe_sd_line(script)
+        return self._gcode.run_script(script)
+
+    def __getattr__(self, name):
+        return getattr(self._gcode, name)
+
 
 class RunoutMonitor:
     """Periodic monitor for filament runout and ACE-side tangle detection."""
@@ -170,11 +191,51 @@ class RunoutMonitor:
         # One-shot latch for the resume-without-filament net: warn+pause
         # only once per dry resume, so a deliberate second resume proceeds.
         self._resume_no_filament_warned = False
+        # SV08: runout waiting for infill: (tool, extruder position) or None
+        self._runout_defer = None
+        self._sd_feature = ""
+
+    def _install_sd_observer(self):
+        sd = self.printer.lookup_object("virtual_sdcard", None)
+        if sd is not None and not isinstance(sd.gcode, _SDLineObserver):
+            sd.gcode = _SDLineObserver(sd.gcode, self)
+        return sd
+
+    def _observe_sd_line(self, line):
+        marker = line.lstrip()
+        if marker[:6].upper() != ";TYPE:":
+            return
+        self._sd_feature = marker[6:].strip().lower()
+        if self._runout_defer is not None and "infill" in self._sd_feature:
+            self._fire_deferred_runout(f"{self._sd_feature} starts")
+
+    def _extruder_pos(self):
+        return self.printer.lookup_object("toolhead").get_position()[3]
+
+    def _runout_confirmed(self, tool):
+        """Queue the runout, or with endless spool on wait for infill (K2)."""
+        sd = self._install_sd_observer()
+        if (RUNOUT_INFILL_DEFER_MM > 0 and sd is not None and sd.is_active()
+                and self.manager.state.get("ace_endless_spool_enabled", False)
+                and "infill" not in self._sd_feature):
+            self._runout_defer = (tool, self._extruder_pos())
+            self.gcode.respond_info(
+                f"ACE: T{tool} ran out - swapping at the next infill"
+                f" (at most {RUNOUT_INFILL_DEFER_MM:g} mm from now)")
+            return
+        self._queue_event("runout", tool)
+
+    def _fire_deferred_runout(self, reason):
+        tool = self._runout_defer[0]
+        self._runout_defer = None
+        self.gcode.respond_info(f"ACE: T{tool} runout swap now ({reason})")
+        self._queue_event("runout", tool)
 
     def start_monitoring(self):
         """Start runout detection monitor loop; a no-op while it runs."""
         if self._monitoring_timer is not None:
             return
+        self._install_sd_observer()
         self.gcode.respond_info("ACE: Starting runout detection monitor")
         self.set_detection_active(True)
         self._monitoring_timer = self.reactor.register_timer(
@@ -351,6 +412,8 @@ class RunoutMonitor:
 
         # Early exit if detection disabled or toolchange in progress
         if not self.runout_detection_active or self.manager.toolchange_in_progress:
+            if self.manager.toolchange_in_progress:
+                self._runout_defer = None  # a tool change replaced the tool that ran out
             self._reset_tangle_phase()
             return eventtime + 0.2
 
@@ -366,6 +429,7 @@ class RunoutMonitor:
             # PRINT STOPPED - clean up state
             if print_just_stopped:
                 self.gcode.respond_info("ACE: Print stopped/cancelled - resetting monitor baseline")
+                self._runout_defer = None
                 self.prev_toolhead_sensor_state = None
                 self._runout_false_count = 0
                 self._reset_tangle_phase()
@@ -420,6 +484,19 @@ class RunoutMonitor:
 
                 return eventtime + 0.05
 
+            # ===== SV08: runout waiting for infill =====
+            if self._runout_defer is not None:
+                tool, start = self._runout_defer
+                if current_sensor_state or tool != current_tool:
+                    self._runout_defer = None
+                    self.gcode.respond_info(
+                        f"ACE: T{tool} reads filament again - runout cancelled")
+                elif self._extruder_pos() - start >= RUNOUT_INFILL_DEFER_MM:
+                    self._fire_deferred_runout(
+                        f"no infill within {RUNOUT_INFILL_DEFER_MM:g} mm")
+                self.prev_toolhead_sensor_state = current_sensor_state
+                return eventtime + 0.05
+
             # ===== RUNOUT DETECTION - detect present → absent transition =====
             if self.prev_toolhead_sensor_state is True and current_sensor_state is False:
                 # Sensor went absent - increment debounce counter
@@ -443,7 +520,7 @@ class RunoutMonitor:
                     f"{self.runout_debounce_count} readings)"
                 )
 
-                self._queue_event("runout", current_tool)
+                self._runout_confirmed(current_tool)
 
                 self.prev_toolhead_sensor_state = current_sensor_state
                 return eventtime + 0.2
@@ -962,8 +1039,19 @@ class RunoutMonitor:
         self._runout_false_count = 0
 
         try:
+            endless_spool_enabled = self.manager.state.get("ace_endless_spool_enabled", False)
+            # SV08 (K2 runout swap): the monitor only stopped the print file;
+            # with endless spool on, an identical spool is swapped in place and
+            # the file goes on - no PAUSE / RESUME. Intake transfers keep the
+            # pause first (their park cuts the old piece).
+            pause_resume = self.printer.lookup_object("pause_resume", None)
+            inline = (endless_spool_enabled and pause_resume is not None
+                      and not pause_resume.is_paused
+                      and self.manager.has_intake_transfer(tool_index) is not True)
+
             # Step 1: PAUSE immediately
-            self._pause_for_runout()
+            if not inline:
+                self._pause_for_runout()
 
             # Step 2: the runout tool's assist is useless now (the tail is
             # past the toolhead, nothing left to push) and actively harmful
@@ -1024,13 +1112,26 @@ class RunoutMonitor:
                         f"RGB({color[0]},{color[1]},{color[2]})"
                     )
 
+            next_tool = -1
+            if swap_allowed and endless_spool_enabled:
+                next_tool = self.endless_spool.find_exact_match(tool_index)
+            if inline:
+                if next_tool >= 0:
+                    self.gcode.respond_info(
+                        f"ACE: Endless spool match found: T{tool_index} → T{next_tool}"
+                        f" (swap in place, no pause)")
+                    self.endless_spool.execute_swap(tool_index, next_tool, inline=True)
+                    return
+                self._pause_for_runout()  # no replacement: pause as before
+
             # Step 3: Show simple interactive prompt
             self._show_runout_prompt(tool_index, instance_num, local_slot, material, color)
 
             # Step 4: Check if endless spool is enabled
-            endless_spool_enabled = self.manager.state.get("ace_endless_spool_enabled", False)
-
             if not swap_allowed:
+                self.endless_spool.notify(
+                    "runout", "ACE runout",
+                    f"Print paused: T{tool_index} stopped but its slot still has filament")
                 return
 
             if not endless_spool_enabled:
@@ -1038,15 +1139,19 @@ class RunoutMonitor:
                     "ACE: Endless spool disabled. Staying paused. "
                     "Refill spool and resume manually."
                 )
+                self.endless_spool.notify(
+                    "runout", "ACE runout", f"Print paused: T{tool_index} ran out")
                 return
 
             # Step 5: Try to find exact material/color match
-            next_tool = self.endless_spool.find_exact_match(tool_index)
             if next_tool < 0:
                 self.gcode.respond_info(
                     f"ACE: No endless spool match found for T{tool_index}. "
                     f"Staying paused. Refill spool or load matching material."
                 )
+                self.endless_spool.notify(
+                    "runout", "ACE runout",
+                    f"Print paused: T{tool_index} ran out and no identical spool is loaded")
                 return
 
             # Step 6: Match found - close prompt and execute automatic swap

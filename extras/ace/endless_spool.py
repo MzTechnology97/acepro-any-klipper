@@ -105,9 +105,20 @@ class EndlessSpool:
             return
         self.set_chain(tool, [])
 
+    def _chain_sequence(self, tool):
+        """SV08 (K2 runout order): a chain is the order of its group, so a tool
+        listed in a chain continues with the tools after it, then wraps:
+        T0:[2,1] gives T0 -> T2 -> T1 and T2 -> T1 -> T0."""
+        for owner, nxt in self.get_chains().items():
+            seq = [owner] + nxt
+            if tool in seq:
+                i = seq.index(tool)
+                return seq[i + 1:] + seq[:i]
+        return []
+
     def find_chain_match(self, current_tool):
         """First ready slot of the tool's chain, or -1 (falls back to the match mode)."""
-        for cand in self.get_chains().get(current_tool, []):
+        for cand in self._chain_sequence(current_tool):
             inst_num = get_instance_from_tool(cand)
             local_slot = get_local_slot(cand, inst_num)
             if inst_num < 0 or local_slot < 0:
@@ -251,9 +262,84 @@ class EndlessSpool:
             )
         return -1
 
-    def execute_swap(self, from_tool, to_tool):
+    # ------------------------------------------------------------------
+    # SV08: K2-OpenHost behaviour (identical spools, notifications)
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _inventory(tool):
+        inst_num = get_instance_from_tool(tool)
+        local_slot = get_local_slot(tool, inst_num)
+        ace = ACE_INSTANCES.get(inst_num) if inst_num >= 0 else None
+        if ace is None or not 0 <= local_slot < len(ace.inventory):
+            return None
+        return ace.inventory[local_slot]
+
+    @staticmethod
+    def _identical(a, b):
+        """Same known material and same colour (K2 _identical_key)."""
+        material = (a.get("material") or "").strip().lower()
+        return (material not in ("", "unknown")
+                and material == (b.get("material") or "").strip().lower()
+                and list(a.get("color") or []) == list(b.get("color") or []))
+
+    def _print_active(self):
+        print_stats = self.printer.lookup_object("print_stats", None)
+        if print_stats is None:
+            return False
+        state = print_stats.get_status(self.reactor.monotonic()).get("state")
+        return state in ("printing", "paused")
+
+    def prefer_loaded(self, tool, gcmd=None):
+        """K2 runout_start_slot: during a print, a tool whose spool is identical
+        to the loaded one prints on with the loaded spool - no swap to a twin,
+        and a partly used spool is used up first."""
+        if (tool is None or tool < 0
+                or not self.manager.state.get("ace_endless_spool_enabled", False)):
+            return tool
+        loaded = self.manager.state.get("ace_current_index", -1)
+        if loaded is None or loaded < 0 or loaded == tool or not self._print_active():
+            return tool
+        wanted, current = self._inventory(tool), self._inventory(loaded)
+        if (wanted is None or current is None or current.get("status") != "ready"
+                or not self._identical(wanted, current)):
+            return tool
+        message = (f"ACE: T{tool} has the same spool type as the loaded T{loaded}"
+                   f" - printing on with T{loaded}")
+        logging.info(message)
+        if gcmd is not None:
+            gcmd.respond_info(message)
+        tool_map = getattr(self.manager, "tool_map", None)
+        if tool_map is not None:
+            tool_map.redirect(tool, loaded)
+        return loaded
+
+    def notify(self, event, title, message):
+        """Hand an event to _ACE_NOTIFY (Mobileraker / Telegram), like K2's
+        _BOX_NOTIFY. Runs after the current command; never raises."""
+        if self.printer.lookup_object("gcode_macro _ACE_NOTIFY", None) is None:
+            return
+
+        def clean(text):
+            return " ".join(str(text).replace('"', "'").split())
+
+        script = (f'_ACE_NOTIFY EVENT={event} TITLE="{clean(title)}"'
+                  f' MESSAGE="{clean(message)}"')
+
+        def run(_eventtime):
+            try:
+                self.gcode.run_script(script)
+            except Exception as e:
+                logging.warning(f"ACE: notification {event} failed: {e}")
+
+        self.reactor.register_callback(run)
+
+    def execute_swap(self, from_tool, to_tool, inline=False):
         """
         Execute endless spool swap with intelligent fallback.
+
+        inline=True (SV08, K2 runout swap): the print file is only stopped,
+        PAUSE never ran - the swap happens in place and the file goes on
+        without RESUME; a failure goes back over the print and PAUSEs.
 
         On feed failure:
         1. Smart unload the failed tool (to_tool)
@@ -265,6 +351,8 @@ class EndlessSpool:
         tried_tools = {from_tool}
         current_target_tool = to_tool
         max_swap_attempts = 3
+        if inline:
+            self.gcode.run_script_from_command("SAVE_GCODE_STATE NAME=ace_runout_swap")
 
         try:
             for swap_attempt in range(max_swap_attempts):
@@ -290,10 +378,20 @@ class EndlessSpool:
                     if tool_map is not None:
                         tool_map.redirect(from_tool, current_target_tool)
 
-                    self.gcode.respond_info("ACE: Resuming print")
-                    self.manager.gcode.run_script_from_command("RESUME PURGE=0")
+                    if inline:
+                        # PAUSE never ran: the change macros brought the head back,
+                        # only the print file has to go on.
+                        self.printer.lookup_object("pause_resume").send_resume_command()
+                        self.gcode.respond_info(
+                            f"ACE: Printing continues from T{current_target_tool}")
+                    else:
+                        self.gcode.respond_info("ACE: Resuming print")
+                        self.manager.gcode.run_script_from_command("RESUME PURGE=0")
+                    self.notify(
+                        "runout_swap", "ACE runout swap",
+                        f"T{from_tool} ran out, printing continues from T{current_target_tool}")
 
-                    return
+                    return True
 
                 except Exception as load_error:
                     self.gcode.respond_info(
@@ -366,7 +464,18 @@ class EndlessSpool:
         except Exception as e:
             self.gcode.respond_info("ACE: *** ENDLESS SPOOL SWAP FAILED ***")
             self.gcode.respond_info(f"ACE: {e}")
+            if inline:
+                # Back over the print first, so PAUSE saves the print position
+                # and RESUME returns there, not to the purge spot.
+                for script in ("RESTORE_GCODE_STATE NAME=ace_runout_swap MOVE=1 MOVE_SPEED=50",
+                               "PAUSE"):
+                    try:
+                        self.gcode.run_script_from_command(script)
+                    except Exception as pause_error:
+                        self.gcode.respond_info(f"ACE: {script.split()[0]} failed: {pause_error}")
             self.gcode.respond_info("ACE: Print is PAUSED - fix the issue and RESUME manually")
+            self.notify("runout", "ACE runout",
+                        f"Print paused: swap from T{from_tool} failed - {str(e).splitlines()[0][:80]}")
 
             # Show user prompt for failed swap
             from_inst_num = get_instance_from_tool(from_tool)
@@ -389,6 +498,7 @@ class EndlessSpool:
 
             # Show failure prompt
             self._show_swap_failed_prompt(from_tool, from_inst_num, from_slot, material, color, str(e))
+            return False
 
     def _show_swap_failed_prompt(self, tool_index, instance_num, local_slot, material, color, error_msg):
         """

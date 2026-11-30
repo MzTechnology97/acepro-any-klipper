@@ -1,0 +1,129 @@
+"""SV08: endless spool as on K2-OpenHost - group order, identical loaded spool,
+swap at infill, swap in place without PAUSE."""
+import unittest
+from unittest.mock import Mock, patch
+
+from ace.config import ACE_INSTANCES
+from ace.runout_monitor import RunoutMonitor
+from test_chain_stats import make_spool
+
+
+def printing(es, state="printing"):
+    print_stats = Mock()
+    print_stats.get_status = Mock(return_value={"state": state})
+    es.printer.lookup_object = lambda name, default=None: (
+        print_stats if name == "print_stats" else default)
+
+
+class TestGroupOrder(unittest.TestCase):
+    def tearDown(self):
+        ACE_INSTANCES.clear()
+
+    def test_chain_is_the_group_order(self):
+        _, es = make_spool()
+        es.set_chain(0, [2, 1])
+        self.assertEqual(es._chain_sequence(0), [2, 1])
+        self.assertEqual(es._chain_sequence(2), [1, 0])
+        self.assertEqual(es.find_exact_match(2), 1)
+        self.assertEqual(es._chain_sequence(5), [])
+
+
+class TestPreferLoaded(unittest.TestCase):
+    def tearDown(self):
+        ACE_INSTANCES.clear()
+
+    def setUp(self):
+        self.manager, self.es = make_spool()
+        self.manager.state.data.update(
+            {"ace_endless_spool_enabled": True, "ace_current_index": 1})
+        printing(self.es)
+
+    def test_identical_loaded_spool_is_used(self):
+        self.assertEqual(self.es.prefer_loaded(0), 1)
+        self.manager.tool_map.redirect.assert_called_once_with(0, 1)
+
+    def test_other_colour_keeps_the_tool(self):
+        ACE_INSTANCES[0].inventory[0]["color"] = [9, 9, 9]
+        self.assertEqual(self.es.prefer_loaded(0), 0)
+
+    def test_off_or_idle_keeps_the_tool(self):
+        printing(self.es, "standby")
+        self.assertEqual(self.es.prefer_loaded(0), 0)
+        printing(self.es)
+        self.manager.state.data["ace_endless_spool_enabled"] = False
+        self.assertEqual(self.es.prefer_loaded(0), 0)
+
+
+class TestInfillDefer(unittest.TestCase):
+    def setUp(self):
+        self.sd = Mock()
+        self.sd.is_active = Mock(return_value=True)
+        self.toolhead = Mock()
+        self.toolhead.get_position = Mock(return_value=[0, 0, 0, 100.0])
+        printer = Mock()
+        printer.lookup_object = lambda name, default=None: {
+            "virtual_sdcard": self.sd, "toolhead": self.toolhead}.get(name, default)
+        self.manager = Mock()
+        self.manager.state.get = lambda key, default=None: (
+            True if key == "ace_endless_spool_enabled" else default)
+        self.mon = RunoutMonitor(printer, Mock(), Mock(), Mock(), self.manager)
+
+    @patch("ace.runout_monitor.monitor_events.queue")
+    def test_waits_for_infill(self, queue):
+        self.mon._observe_sd_line(";TYPE:Outer wall")
+        self.mon._runout_confirmed(0)
+        queue.assert_not_called()
+        self.mon._observe_sd_line("G1 X1 Y1 E0.1")
+        queue.assert_not_called()
+        self.mon._observe_sd_line(";TYPE:Sparse infill")
+        queue.assert_called_once_with(self.mon, "runout", 0)
+        self.assertIsNone(self.mon._runout_defer)
+
+    @patch("ace.runout_monitor.monitor_events.queue")
+    def test_already_in_infill_swaps_now(self, queue):
+        self.mon._observe_sd_line(";TYPE:Internal solid infill")
+        self.mon._runout_confirmed(0)
+        queue.assert_called_once_with(self.mon, "runout", 0)
+
+    def test_observer_wraps_sd_gcode_once(self):
+        inner = self.sd.gcode
+        self.mon._install_sd_observer()
+        self.mon._install_sd_observer()
+        self.mon._sd_feature = ""
+        self.sd.gcode.run_script(";TYPE:Gap infill")
+        inner.run_script.assert_called_once_with(";TYPE:Gap infill")
+        self.assertEqual(self.mon._sd_feature, "gap infill")
+
+
+class TestSwapInPlace(unittest.TestCase):
+    def tearDown(self):
+        ACE_INSTANCES.clear()
+
+    def run_runout(self, user_paused):
+        manager, _ = make_spool()
+        manager.state.data["ace_endless_spool_enabled"] = True
+        manager.has_intake_transfer = Mock(return_value=False)
+        pause_resume = Mock(is_paused=user_paused)
+        printer = Mock()
+        printer.lookup_object = lambda name, default=None: (
+            pause_resume if name == "pause_resume" else default)
+        es = Mock()
+        es.find_exact_match = Mock(return_value=1)
+        mon = RunoutMonitor(printer, Mock(), Mock(), es, manager)
+        mon._pause_for_runout = Mock()
+        mon._handle_runout_detected(0)
+        return mon, es
+
+    def test_identical_spool_swaps_without_pause(self):
+        mon, es = self.run_runout(user_paused=False)
+        mon._pause_for_runout.assert_not_called()
+        es.execute_swap.assert_called_once_with(0, 1, inline=True)
+
+    def test_user_pause_keeps_the_old_flow(self):
+        mon, es = self.run_runout(user_paused=True)
+        mon._pause_for_runout.assert_called_once()
+        es.execute_swap.assert_called_once_with(0, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -3479,6 +3479,7 @@ class AceManager:
         # ===== PRE-TOOLCHANGE (Macro handles heating) =====
         self.gcode.run_script_from_command(
             f"_ACE_PRE_TOOLCHANGE FROM={current_tool} TO={target_tool} TARGET_TEMP={target_temp}"
+            f" RUNOUT={1 if is_endless_spool else 0}"  # SV08: the macro feeds the old tail out (K2)
         )
 
         # ===== UNLOAD CURRENT TOOL =====
@@ -3689,7 +3690,10 @@ class AceManager:
             def make_tool_macro(tool_idx):
                 def tool_macro(gcmd):
                     # Delegate to command handler
-                    commands.cmd_ACE_CHANGE_TOOL(self, gcmd, self.tool_map.resolve(tool_idx, gcmd))
+                    target = self.tool_map.resolve(tool_idx, gcmd)
+                    # SV08 (K2 runout_start_slot): an identical spool already loaded is used
+                    target = self.endless_spool.prefer_loaded(target, gcmd)
+                    commands.cmd_ACE_CHANGE_TOOL(self, gcmd, target)
 
                 return tool_macro
 
