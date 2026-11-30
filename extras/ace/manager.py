@@ -1607,6 +1607,7 @@ class AceManager:
         unloaded = self._smart_unload(tool_index, prepare_toolhead, keep_heater,
                                       cycle_on_blocked)
         if unloaded:
+            self.record_stat("unloads", 1)
             if tool_index >= 0:
                 self._set_parked(tool_index, False)
             elif self.toolhead_paths == PATHS_SHARED and self.parked_tools():
@@ -3646,8 +3647,11 @@ class AceManager:
                 self.purge_override_pending = False
                 logging.info("ACE: one-shot purge override used, defaults restored")
 
-            self.record_stat("tool_changes", 1)
-            self.record_stat("purge_mm", final_purge_length)
+            # SV08: a first load, a runout swap and a real change are counted apart;
+            # the purge includes what was already pushed out during the load.
+            self.record_stat("loads" if current_tool == -1 else
+                             "runout_swaps" if is_endless_spool else "tool_changes", 1)
+            self.record_stat("purge_mm", final_purge_length + max(0.0, float(purged_amount or 0)))
             gcode_move.reset_last_position()
             status = f"Tool {current_tool} → {target_tool} (ACE[{target_ace.instance_num}])"
         else:
@@ -3702,7 +3706,10 @@ class AceManager:
 
     # ========== Status and Reporting ==========
 
-    STAT_NAMES = ("tool_changes", "purge_mm", "cuts")
+    STAT_NAMES = ("tool_changes", "purge_mm", "cuts",
+                  # SV08 health counters
+                  "loads", "runout_swaps", "unloads", "tip_forms", "refeeds",
+                  "feed_assist_restores", "disconnects", "tangle_pauses")
 
     def record_stat(self, name, amount=1):
         """Add to a persistent usage counter (cuts, tool changes, purged mm)."""
@@ -3761,6 +3768,10 @@ class AceManager:
                 **self.tool_map.status(),
                 "endless_chain": {
                     str(k): v for k, v in self.endless_spool.get_chains().items()},
+                # SV08 (K2): runout groups of identical spools and their order
+                "runout_order": self.endless_spool.get_runout_order(),
+                "runout_groups": self.endless_spool.runout_groups(),
+                "runout": self.endless_spool.runout_status(),
                 "stats": self.stats_status(),
                 "lanes": self._moonraker_lane_sync.lane_entries(),
                 "lane_sync_enabled": bool(self._moonraker_lane_sync.enabled),
@@ -3782,6 +3793,7 @@ class AceManager:
                 "rdm_sensor": None,
                 "lanes": [],
                 "lane_sync_enabled": False,
+                "stats": self.stats_status(),
                 "toolchange_in_progress": bool(
                     getattr(self, "toolchange_in_progress", False)),
                 "box_tag_tools": [],

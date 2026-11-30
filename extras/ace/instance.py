@@ -318,6 +318,15 @@ class AceInstance:
         """Get the AceManager instance for this ACE unit."""
         return INSTANCE_MANAGERS.get(self.instance_num)
 
+    def _record_stat(self, name, amount=1):
+        """SV08: add to the manager's usage counters; never raises."""
+        try:
+            mgr = self.manager
+            if mgr is not None:
+                mgr.record_stat(name, amount)
+        except Exception:
+            pass
+
     @property
     def state(self):
         """Shortcut to the centralised :class:`PersistentState`."""
@@ -1197,6 +1206,7 @@ class AceInstance:
                 ready_since = ready_since or now
                 if now - ready_since > 1.5 and refeeds < self.MAX_REFEEDS:
                     refeeds += 1
+                    self._record_stat("refeeds")
                     self.gcode.respond_info(
                         f"ACE[{self.instance_num}]: feed stopped before the toolhead sensor, "
                         f"feeding again ({refeeds}/{self.MAX_REFEEDS})"
@@ -2838,6 +2848,7 @@ class AceInstance:
             self.gcode.respond_info(
                 f"ACE[{self.instance_num}]: Feed assist restored on slot {slot}"
             )
+            self._record_stat("feed_assist_restores")
         else:
             msg = response.get("msg", "Unknown") if response else "No response"
             self.gcode.respond_info(

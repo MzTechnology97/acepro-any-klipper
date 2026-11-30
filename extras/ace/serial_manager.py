@@ -546,6 +546,13 @@ class AceSerialManager:
             f'({recent_count} reconnects in last {int(self.INSTABILITY_WINDOW)}s)'
         )
         self.connection_state = "reconnecting"
+        try:  # SV08: USB reconnects counter (health panel)
+            from .config import INSTANCE_MANAGERS
+            mgr = INSTANCE_MANAGERS.get(self.instance_num)
+            if mgr is not None:
+                mgr.record_stat("disconnects", 1)
+        except Exception:
+            pass
         self.disconnect()
 
         # Use provided delay parameter, or default to current backoff

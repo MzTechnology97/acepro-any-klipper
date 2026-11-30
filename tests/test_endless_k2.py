@@ -28,6 +28,57 @@ class TestGroupOrder(unittest.TestCase):
         self.assertEqual(es._chain_sequence(5), [])
 
 
+class TestRunoutOrder(unittest.TestCase):
+    """K2 runout groups: automatic = slot order, manual only when it covers the group."""
+
+    def tearDown(self):
+        ACE_INSTANCES.clear()
+
+    def setUp(self):
+        self.manager, self.es = make_spool()   # 8 identical ready PLA spools, T0-T7
+        for tool in range(3, 8):
+            ACE_INSTANCES[tool // 4].inventory[tool % 4]["material"] = "PETG"
+        self.manager.state.data["ace_current_index"] = 1
+
+    def test_groups_and_auto_order(self):
+        groups = self.es.runout_groups()
+        pla = [g for g in groups if g["material"] == "PLA"][0]
+        self.assertEqual(pla["slots"], [0, 1, 2])
+        self.assertEqual(pla["strategy"], "slot_order")
+        self.assertEqual(pla["color"], "#010203")
+        status = self.es.runout_status()
+        self.assertEqual(status["sequence"], [1, 2, 0])   # slot order from the loaded spool on
+
+    def test_manual_order_needs_the_whole_group(self):
+        self.es.set_chain(5, [6])
+        self.es.set_runout_order([2, 0])               # T1 missing: still automatic
+        self.assertEqual(self.es.get_chains(), {})     # chains are dropped
+        self.assertEqual(self.es.runout_status()["strategy"], "slot_order")
+        self.es.set_runout_order([2, 0, 1])
+        status = self.es.runout_status()
+        self.assertEqual(status["strategy"], "manual_order")
+        self.assertEqual(status["chain"], [2, 0])
+        self.assertEqual(self.es.find_exact_match(1), 2)
+        ACE_INSTANCES[0].inventory[2]["status"] = "empty"
+        self.assertEqual(self.es.find_exact_match(1), 0)
+
+    def test_command(self):
+        from ace.config import INSTANCE_MANAGERS
+        import ace.commands as commands
+        gcmd = Mock()
+        gcmd.get = Mock(return_value="T2, 0,1")
+        INSTANCE_MANAGERS.clear()
+        INSTANCE_MANAGERS[0] = self.manager
+        try:
+            commands.cmd_ACE_SET_RUNOUT_ORDER(gcmd)
+            self.assertEqual(self.es.get_runout_order(), [2, 0, 1])
+            gcmd.get = Mock(return_value="AUTO")
+            commands.cmd_ACE_SET_RUNOUT_ORDER(gcmd)
+            self.assertEqual(self.es.get_runout_order(), [])
+        finally:
+            INSTANCE_MANAGERS.clear()
+
+
 class TestPreferLoaded(unittest.TestCase):
     def tearDown(self):
         ACE_INSTANCES.clear()

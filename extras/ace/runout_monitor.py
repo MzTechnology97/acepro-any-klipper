@@ -926,6 +926,10 @@ class RunoutMonitor:
         """Pause the print and prompt the user to clear the tangle."""
         self.runout_handling_in_progress = True
         self._reset_tangle_phase()
+        try:
+            self.manager.record_stat("tangle_pauses")  # SV08 health counter
+        except Exception:
+            pass
 
         try:
             self.gcode.respond_info(

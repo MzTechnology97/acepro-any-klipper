@@ -2686,9 +2686,27 @@ def cmd_ACE_GET_ENDLESS_CHAIN(gcmd):
         gcmd.respond_info(f"ACE: T{tool} -> " + ", ".join(f"T{t}" for t in nxt))
 
 
+def cmd_ACE_SET_RUNOUT_ORDER(gcmd):
+    """SV08 (K2 _BOX_SET_RUNOUT_ORDER): order identical spools are used in on a runout.
+    ORDER=2,1,0 (tools), ORDER=AUTO = slot order. Replaces the per-tool chains."""
+    raw = (gcmd.get("ORDER", "") or "").strip()
+    try:
+        tools = [] if raw.upper() in ("", "AUTO") else _parse_tool_list(raw)
+    except ValueError:
+        raise gcmd.error(f"ACE_SET_RUNOUT_ORDER: bad ORDER '{raw}', use e.g. ORDER=2,1,0 or ORDER=AUTO")
+    stored = ace_get_manager(0).endless_spool.set_runout_order(tools)
+    gcmd.respond_info("ACE: Runout order " + (
+        " -> ".join(f"T{t}" for t in stored) if stored else "automatic (slot order)"))
+
+
 def cmd_ACE_COUNT_CUT(gcmd):
     """Count one filament cut (called by CUT_TIP) for the maintenance counters."""
     ace_get_manager(0).record_stat("cuts", 1)
+
+
+def cmd_ACE_COUNT_STAT(gcmd):
+    """Add to a usage counter from a macro: NAME=tip_forms [AMOUNT=1]."""
+    ace_get_manager(0).record_stat(gcmd.get("NAME", "").lower(), gcmd.get_float("AMOUNT", 1.0))
 
 
 def cmd_ACE_SET_PHASE(gcmd):
@@ -2769,6 +2787,9 @@ ACE_COMMANDS = [
     ("ACE_CLEAR_ENDLESS_CHAIN", cmd_ACE_CLEAR_ENDLESS_CHAIN, "Remove all endless spool chains, or one: TOOL=<n>"),
     ("ACE_GET_ENDLESS_CHAIN", cmd_ACE_GET_ENDLESS_CHAIN, "Show the endless spool chains"),
     ("ACE_COUNT_CUT", cmd_ACE_COUNT_CUT, "Count one filament cut (used by CUT_TIP)"),
+    ("ACE_COUNT_STAT", cmd_ACE_COUNT_STAT, "Add to a usage counter: NAME=tip_forms [AMOUNT=1]"),
+    ("ACE_SET_RUNOUT_ORDER", cmd_ACE_SET_RUNOUT_ORDER,
+     "Runout order of identical spools: ORDER=2,1,0 or ORDER=AUTO"),
     ("ACE_SET_PHASE", cmd_ACE_SET_PHASE, "Set the shown tool-change step: PHASE=heat|cut|retract|load|purge|wipe [DROP=<step>]"),
     ("ACE_RESET_STATS", cmd_ACE_RESET_STATS, "Reset usage counters [WHAT=cuts|tool_changes|purge_mm]"),
     ("ACE_SET_ENDLESS_SPOOL_MODE", cmd_ACE_SET_ENDLESS_SPOOL_MODE,

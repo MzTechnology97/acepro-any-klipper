@@ -109,12 +109,16 @@ class TestStats(unittest.TestCase):
         m.record_stat("tool_changes")
         m.record_stat("purge_mm", 50.25)
         m.record_stat("purge_mm", 50.25)
-        self.assertEqual(m.stats_status(), {"tool_changes": 1, "purge_mm": 100.5, "cuts": 2})
+        stats = m.stats_status()
+        self.assertEqual({k: stats[k] for k in ("tool_changes", "purge_mm", "cuts")},
+                         {"tool_changes": 1, "purge_mm": 100.5, "cuts": 2})
+        self.assertEqual(stats["loads"], 0)
 
     def test_unknown_counter_ignored(self):
         m = self.make()
         m.record_stat("nope", 5)
-        self.assertEqual(m.stats_status(), {"tool_changes": 0, "purge_mm": 0, "cuts": 0})
+        self.assertNotIn("nope", m.stats_status())
+        self.assertFalse(any(m.stats_status().values()))
 
     def test_reset_command(self):
         m = self.make()

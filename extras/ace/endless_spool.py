@@ -166,6 +166,12 @@ class EndlessSpool:
         if chain_match >= 0:
             return chain_match
 
+        # SV08 (K2): a manual runout order of the identical group wins over slot order
+        if self.get_match_mode() == "exact":
+            status = self.runout_status(current_tool)
+            if status and status["strategy"] == "manual_order":
+                return status["chain"][0] if status["chain"] else -1
+
         current_inv = ace_inst.inventory[local_slot]
         current_material = current_inv.get("material", "").lower().strip()
         current_color = current_inv.get("color", [0, 0, 0])
@@ -332,6 +338,101 @@ class EndlessSpool:
                 logging.warning(f"ACE: notification {event} failed: {e}")
 
         self.reactor.register_callback(run)
+
+    # ------------------------------------------------------------------
+    # SV08: K2 runout groups and order (automatic = slot order, or manual)
+    # ------------------------------------------------------------------
+    ORDER_KEY = "ace_runout_order"
+
+    def get_runout_order(self):
+        raw = self.manager.state.get(self.ORDER_KEY, []) or []
+        order = []
+        for value in raw if isinstance(raw, (list, tuple)) else []:
+            try:
+                tool = int(value)
+            except (TypeError, ValueError):
+                continue
+            if tool >= 0 and tool not in order:
+                order.append(tool)
+        return order
+
+    def set_runout_order(self, tools):
+        """Store the global order ([] = automatic). Chains would override it,
+        and K2 has one order per group, so they are dropped."""
+        clean = []
+        for tool in tools:
+            if tool >= 0 and tool not in clean:
+                clean.append(tool)
+        self.manager.state.set_and_save(self.ORDER_KEY, clean)
+        self.clear_chains()
+        return clean
+
+    @staticmethod
+    def _identical_key(inv):
+        material = ((inv or {}).get("material") or "").strip().lower()
+        if material in ("", "unknown"):
+            return None
+        return material, tuple((inv or {}).get("color") or ())
+
+    @staticmethod
+    def _ready_slots():
+        """(tool, inventory) of every slot holding a ready spool."""
+        out = []
+        for inst_num, ace in sorted(ACE_INSTANCES.items()):
+            for local, inv in enumerate(ace.inventory):
+                if (inv or {}).get("status") == "ready":
+                    out.append((get_tool_offset(inst_num) + local, inv))
+        return out
+
+    def _ordered(self, tools, first=None):
+        """K2 _manual_order_applies: the manual order counts only when every
+        spool of the group is in it; otherwise slot order (from `first` on)."""
+        order = self.get_runout_order()
+        if tools and all(t in order for t in tools):
+            return sorted(tools, key=order.index), "manual_order"
+        base = first if first is not None else 0
+        return sorted(tools, key=lambda t: ((t - base) % 1000, t)), "slot_order"
+
+    def runout_groups(self):
+        groups = {}
+        for tool, inv in self._ready_slots():
+            key = self._identical_key(inv)
+            if key is not None:
+                groups.setdefault(key, []).append(tool)
+        out = []
+        for (material, color), tools in sorted(groups.items()):
+            if len(tools) < 2:
+                continue
+            ordered, strategy = self._ordered(tools)
+            out.append({
+                "material": material.upper(),
+                "color": "#%02X%02X%02X" % tuple((list(color) + [0, 0, 0])[:3]),
+                "slots": ordered,
+                "strategy": strategy,
+            })
+        return out
+
+    def runout_status(self, source=None):
+        """Which spools follow `source` (default: the loaded tool) on a runout."""
+        if source is None:
+            source = self.manager.state.get("ace_current_index", -1)
+        if source is None or source < 0:
+            return None
+        key = self._identical_key(self._inventory(source))
+        chain = self._chain_sequence(source)
+        if chain:
+            ready = {tool for tool, _ in self._ready_slots()}
+            candidates, strategy = [t for t in chain if t in ready], "chain"
+        elif key is None:
+            return None
+        else:
+            others = [t for t, inv in self._ready_slots()
+                      if t != source and self._identical_key(inv) == key]
+            _, strategy = self._ordered([source] + others)
+            candidates = (self._ordered(others)[0] if strategy == "manual_order"
+                          else self._ordered(others, first=source)[0])
+        return {"loaded_slot": source, "chain": candidates,
+                "sequence": [source] + candidates, "strategy": strategy}
 
     def execute_swap(self, from_tool, to_tool, inline=False):
         """
