@@ -896,7 +896,8 @@ def cmd_ACE_ENABLE_FEED_ASSIST(gcmd):
         raise gcmd.error(f"Invalid slot {slot}")
 
     ace._enable_feed_assist(slot)
-    gcmd.respond_info(f"Feed assist enabled for slot {slot}")
+    # SV08: the ACE's reply says whether it really armed ("enabled" / "refused")
+    gcmd.respond_info(f"Feed assist requested for slot {slot}")
 
 
 def cmd_ACE_DISABLE_FEED_ASSIST(gcmd):
