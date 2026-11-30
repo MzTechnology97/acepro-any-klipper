@@ -396,6 +396,8 @@ class RunoutMonitor:
 
         if old_print_state != raw_print_state:
             self.gcode.respond_info(f"ACE: Print state changed: {old_print_state} → {raw_print_state}")
+            if raw_print_state == "paused":
+                self._capture_diagnostics("print paused")   # SV08: any pause cause
             tool_map = getattr(self.manager, "tool_map", None)
             if tool_map is not None:
                 try:
@@ -682,9 +684,19 @@ class RunoutMonitor:
         self._resume_no_filament_warned = True
         self._queue_event("dry_resume", tool_index)
 
+    def _capture_diagnostics(self, reason):
+        """SV08: ACE feed assist event history + snapshot to klippy.log."""
+        capture = getattr(self.manager, "capture_ace_diagnostics", None)
+        if callable(capture):
+            try:
+                capture(reason)
+            except Exception as e:
+                logging.warning(f"ACE: diagnostics capture failed: {e}")
+
     def _queue_event(self, event, tool_index):
         """From the monitor timer: the handling runs as a queued G-code
         command (monitor_events), never inside the command running now."""
+        self._capture_diagnostics(f"{event} T{tool_index}")
         monitor_events.queue(self, event, tool_index)
 
     def _handle_resume_without_filament(self, tool_index):

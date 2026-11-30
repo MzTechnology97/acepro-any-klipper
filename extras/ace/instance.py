@@ -319,6 +319,19 @@ class AceInstance:
         """Get the AceManager instance for this ACE unit."""
         return INSTANCE_MANAGERS.get(self.instance_num)
 
+    def capture_diagnostics(self, reason):
+        """SV08: read the OpenACE feed assist event history and snapshot into
+        klippy.log (only on firmware that advertises them; never raises)."""
+        try:
+            diag = getattr(self, "_assist_diag", None)
+            if diag is None:
+                from .assist_diag import AssistDiagnostics
+                diag = self._assist_diag = AssistDiagnostics(self)
+            return diag.capture(reason)
+        except Exception as e:
+            logging.warning(f"ACE[{self.instance_num}]: diagnostics capture error: {e}")
+            return False
+
     def _record_stat(self, name, amount=1):
         """SV08: add to the manager's usage counters; never raises."""
         try:
@@ -678,6 +691,7 @@ class AceInstance:
                     f"ACE[{self.instance_num}]: Feed assist on slot {slot_index} refused by"
                     f" the ACE ({response.get('msg') or 'no message'}) - retrying when ready"
                 )
+                self.capture_diagnostics("feed assist refused")
             else:
                 msg = response.get("msg", "Unknown") if response else ""
                 logging.warning(
@@ -2661,6 +2675,7 @@ class AceInstance:
         self.gcode.respond_info(
             f"ACE[{self.instance_num}]: feed assist on slot {slot} not working (count {count} "
             f"unchanged over {e_pos - base[2]:.0f} mm extruded) - restoring")
+        self.capture_diagnostics("feed assist stalled")
         self._pending_feed_assist_restore = slot
         self._feed_assist_restore_attempts = 0
 
@@ -2895,6 +2910,11 @@ class AceInstance:
                 f"ACE[{self.instance_num}]: Connected - "
                 f"no previous feed assist to restore"
             )
+        # SV08: the event history survives a USB drop but not an ACE reset -
+        # read it once get_info has told what the firmware supports
+        self.reactor.register_callback(
+            lambda eventtime: self.capture_diagnostics("reconnected"),
+            self.reactor.monotonic() + 5.0)
 
     def _feed_assist_start_accepted(self, response):
         """SV08: the ACE1 firmware answers start_feed_assist with code 0 even

@@ -3711,6 +3711,13 @@ class AceManager:
 
     # ========== Status and Reporting ==========
 
+    def capture_ace_diagnostics(self, reason):
+        """SV08: every ACE instance reads its feed assist diagnostics to klippy.log."""
+        for instance in getattr(self, "instances", []) or []:
+            capture = getattr(instance, "capture_diagnostics", None)
+            if callable(capture):
+                capture(reason)
+
     STAT_NAMES = ("tool_changes", "purge_mm", "cuts",
                   # SV08 health counters
                   "loads", "runout_swaps", "unloads", "tip_forms", "refeeds",

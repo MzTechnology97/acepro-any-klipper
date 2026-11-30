@@ -255,6 +255,9 @@ class SpoolHandoff:
         if h is None:
             return
         self.gcode.respond_info(f"ACE: spool handoff stopped: {reason}")
+        capture = getattr(self.manager, "capture_ace_diagnostics", None)
+        if callable(capture):
+            capture("spool handoff stopped")
         if pause:
             # stop the file now: the extruder is about to run dry
             pause_resume = self.printer.lookup_object("pause_resume", None)
