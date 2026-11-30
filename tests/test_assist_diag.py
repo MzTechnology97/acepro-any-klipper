@@ -2,7 +2,7 @@
 import unittest
 from unittest.mock import Mock
 
-from ace.assist_diag import AssistDiagnostics, decode_events, decode_snapshot
+from ace.assist_diag import AssistDiagnostics, decode_events, decode_page, decode_snapshot
 
 HISTORY = "020000000000000000000000000000003171000003ff020000000000000000000000000000f63200f27e000004ff020000000000000000000000000000f63200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"  # noqa: E501
 EVENTS = {"id": 1945, "code": 0, "msg": "success", "result": {"schema": 1, "history": HISTORY}}
@@ -34,6 +34,52 @@ class TestDecode(unittest.TestCase):
             decode_events({"code": 400, "msg": "InvalidCommand"})
         with self.assertRaises(ValueError):
             decode_snapshot({"code": 0, "result": {"schema": 1}})
+
+
+def page_reply(seq, cap, page, records):
+    count = len(records)
+    first = seq - 8 * page - count + 1 if count else 0
+    return {"code": 0, "msg": "success", "result": {
+        "schema": 2, "sequence": seq, "capacity": cap, "page": page,
+        "first": first, "count": count, "records": "".join(records)}}
+
+
+# the two real records of HISTORY (start_ack_empty, host_stop_request), 48 hex chars each
+REC_EMPTY, REC_STOP = HISTORY[32:80], HISTORY[80:128]
+
+
+class TestPages(unittest.TestCase):
+    def test_real_empty_page(self):
+        reply = {"id": 124, "code": 0, "msg": "success", "result": {
+            "schema": 2, "sequence": 0, "capacity": 32, "page": 0, "first": 0, "count": 0, "records": ""}}
+        self.assertEqual(decode_page(reply), (0, 32, 0, []))
+
+    def test_page_records(self):
+        seq, cap, page, events = decode_page(page_reply(2, 32, 0, [REC_EMPTY, REC_STOP]))
+        self.assertEqual([e["event"] for e in events], ["start_ack_empty", "host_stop_request"])
+        self.assertEqual([e["seq"] for e in events], [1, 2])
+
+    def test_inconsistent_count_rejected(self):
+        with self.assertRaises(ValueError):
+            decode_page(page_reply(10, 32, 0, [REC_EMPTY]))    # page 0 of 10 must hold 8
+
+    def test_capture_walks_the_pages(self):
+        inst = Mock()
+        inst.instance_num = 0
+        inst.serial_mgr.device_info = {"fa_events": 1, "fa_events_pages": 1}
+        inst.reactor.monotonic = Mock(return_value=100.0)
+        sent = []
+        inst.send_request = lambda request, callback: sent.append(callback)
+        diag = AssistDiagnostics(inst)
+        self.assertTrue(diag.capture("pause"))
+        pages = [c.args[1] for c in inst.protocol.build_debug_request.call_args_list]
+        self.assertEqual(pages, [{"page": 0}])
+        sent[0](response=page_reply(10, 32, 0, [REC_EMPTY] * 8))     # 10 events: 2 pages
+        self.assertEqual(inst.protocol.build_debug_request.call_args[0][1], {"page": 1})
+        sent[1](response=page_reply(10, 32, 1, [REC_STOP] * 2))
+        summary = inst.gcode.respond_info.call_args[0][0]
+        self.assertIn("10 of 10 assist events (capacity 32)", summary)
+        self.assertNotIn("partial", summary)
 
 
 class TestCapture(unittest.TestCase):

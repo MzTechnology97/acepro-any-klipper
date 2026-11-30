@@ -25,8 +25,20 @@ EVENT_NAMES = {
 MIN_INTERVAL_S = 3.0   # one capture per instance at most this often
 
 
+def _event(seq, tick, tag, count, left, saved, raw):
+    code, slot, op, aux = struct.pack("<I", tag)
+    return {
+        "seq": seq, "tick": tick, "event": EVENT_NAMES.get(code, f"code{code}"),
+        "slot": slot if slot < 4 else None, "op": op, "aux": aux, "count": count,
+        "remaining": left, "residual": saved,
+        "presence": [(raw >> (8 + j)) & 1 for j in range(4)],
+        "comm": (raw >> 17) & 7, "usb": (raw >> 20) & 7,
+        "motor_error": bool(raw & (1 << 23)), "selector": raw >> 24,
+    }
+
+
 def decode_events(reply):
-    """schema 1 history -> (sequence, [event dicts]). Raises ValueError."""
+    """schema 1 history (last 4) -> (sequence, [event dicts]). Raises ValueError."""
     result = (reply or {}).get("result")
     if (reply or {}).get("code") != 0 or not isinstance(result, dict) or result.get("schema") != 1:
         raise ValueError("invalid event reply")
@@ -37,17 +49,31 @@ def decode_events(reply):
     seq = struct.unpack_from("<I", b)[0]
     events = []
     for i in range(max(0, seq - 4), seq):
-        tick, tag, count, left, saved, raw = struct.unpack_from("<6I", b, 16 + (i & 3) * 24)
-        code, slot, op, aux = struct.pack("<I", tag)
-        events.append({
-            "seq": i + 1, "tick": tick, "event": EVENT_NAMES.get(code, f"code{code}"),
-            "slot": slot if slot < 4 else None, "op": op, "aux": aux, "count": count,
-            "remaining": left, "residual": saved,
-            "presence": [(raw >> (8 + j)) & 1 for j in range(4)],
-            "comm": (raw >> 17) & 7, "usb": (raw >> 20) & 7,
-            "motor_error": bool(raw & (1 << 23)), "selector": raw >> 24,
-        })
+        events.append(_event(i + 1, *struct.unpack_from("<6I", b, 16 + (i & 3) * 24)))
     return seq, events
+
+
+PAGE_SIZE = 8
+
+
+def decode_page(reply):
+    """schema 2 page (fa_events_pages) -> (sequence, capacity, page, [events]).
+    Follows OpenACE tools/decode_assist_events_v2.py. Raises ValueError."""
+    r = (reply or {}).get("result")
+    if (reply or {}).get("code") != 0 or not isinstance(r, dict) or r.get("schema") != 2:
+        raise ValueError("invalid page reply")
+    seq, cap, page, first, count = (r.get(k) for k in ("sequence", "capacity", "page", "first", "count"))
+    if (any(type(x) is not int for x in (seq, cap, page, first, count))
+            or cap not in (4, 32) or not 0 <= page <= 3):
+        raise ValueError("invalid page metadata")
+    expected = max(0, min(PAGE_SIZE, min(seq, cap) - PAGE_SIZE * page))
+    if count != expected or first != (seq - PAGE_SIZE * page - count + 1 if count else 0):
+        raise ValueError("inconsistent page range")
+    h = r.get("records")
+    if not isinstance(h, str) or len(h) != 48 * count:
+        raise ValueError("invalid records")
+    events = [_event(first + i, *rec) for i, rec in enumerate(struct.iter_unpack("<6I", bytes.fromhex(h)))]
+    return seq, cap, page, events
 
 
 SNAP_SPANS = ((0x05dc, 4), (0x71ea, 2), (0x02c1, 1), (0x6766, 1), (0x7298, 12), (0x72a4, 2),
@@ -93,6 +119,46 @@ class AssistDiagnostics:
         info = getattr(getattr(self.instance, "serial_mgr", None), "device_info", None) or {}
         return bool(info.get("fa_events")), bool(info.get("fa_diag"))
 
+    def _pages(self):
+        info = getattr(getattr(self.instance, "serial_mgr", None), "device_info", None) or {}
+        return bool(info.get("fa_events_pages"))
+
+    def _request_page(self, tag, st, page):
+        inst = self.instance
+        inst.send_request(
+            inst.protocol.build_debug_request("get_assist_events", {"page": page}),
+            lambda response: self._on_page(tag, st, page, response))
+
+    def _on_page(self, tag, st, page, reply):
+        """Pages come one at a time: page 0 tells how many exist (newest first)."""
+        try:
+            seq, cap, got, events = decode_page(reply)
+        except Exception as e:
+            logging.info(f"{tag}: event page {page} unreadable ({e}): {reply}")
+            return self._finish_pages(tag, st, partial=True)
+        if page == 0:
+            st["seq"], st["cap"] = seq, cap
+            st["needed"] = (min(seq, cap) + PAGE_SIZE - 1) // PAGE_SIZE
+        elif (seq, cap) != (st["seq"], st["cap"]):
+            # new events arrived between pages: do not merge inconsistent ranges
+            logging.info(f"{tag}: events changed while reading (sequence {st['seq']} -> {seq})")
+            st["events"].extend(events)
+            return self._finish_pages(tag, st, partial=True)
+        st["events"].extend(events)
+        if page + 1 < st["needed"]:
+            self._request_page(tag, st, page + 1)
+        else:
+            self._finish_pages(tag, st)
+
+    def _finish_pages(self, tag, st, partial=False):
+        events = sorted(st["events"], key=lambda e: e["seq"])
+        for ev in events:
+            logging.info(f"{tag}: event {ev}")
+        last = ", ".join(f"{ev['event']}@{ev['tick']}" for ev in events[-6:]) or "none"
+        self.instance.gcode.respond_info(
+            f"{tag}: {len(events)} of {st.get('seq')} assist events (capacity {st.get('cap')})"
+            f"{' - partial' if partial else ''}, latest: {last}")
+
     def capture(self, reason):
         """Ask the ACE for its event history and snapshot (non-blocking)."""
         inst = self.instance
@@ -106,7 +172,9 @@ class AssistDiagnostics:
             self._last = now
             tag = f"ACE[{inst.instance_num}] diag ({reason})"
             # the serial manager calls back with response= as a keyword
-            if events_ok:
+            if events_ok and self._pages():
+                self._request_page(tag, {"events": []}, 0)
+            elif events_ok:
                 inst.send_request(inst.protocol.build_debug_request("get_assist_events", {}),
                                   lambda response: self._on_events(tag, response))
             if diag_ok:
