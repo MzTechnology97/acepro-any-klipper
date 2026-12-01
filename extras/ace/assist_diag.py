@@ -186,8 +186,8 @@ class AssistDiagnostics:
             link_txt += (f"; assist {fa.get('phase')}, last stop {fa.get('last_stop_reason')}")
         if link:
             logging.info(f"{tag}: link {link}")
-            link_txt = (f"; frames ok {link['crc_valid']}, bad CRC {link['crc_invalid']},"
-                        f" reset flags {'+'.join(link['reset_flags']) or 'none'}")
+            link_txt += (f"; frames ok {link['crc_valid']}, bad CRC {link['crc_invalid']},"
+                         f" reset flags {'+'.join(link['reset_flags']) or 'none'}")
         self.instance.gcode.respond_info(
             f"{tag}: {len(events)} of {st.get('seq')} assist events (capacity {st.get('cap')})"
             f"{' - partial' if partial else ''}, latest: {last}{link_txt}")

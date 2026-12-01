@@ -105,10 +105,12 @@ class TestLink(unittest.TestCase):
         inst.reactor.monotonic = Mock(return_value=100.0)
         sent = []
         inst.send_request = lambda request, callback: sent.append(callback)
+        inst._info = {"feed_assist": {"phase": "off", "last_stop_reason": "none"}}
         AssistDiagnostics(inst).capture("pause")
         sent[0](response=self.REPLY)
         summary = inst.gcode.respond_info.call_args[0][0]
         self.assertIn("supervisor_first_sample", summary)
+        self.assertIn("assist off, last stop none", summary)   # fa_arm_status
         self.assertIn("bad CRC 0", summary)
         self.assertIn("external_pin+power+software", summary)
 
