@@ -15,6 +15,7 @@ OpenACE tools/decode_assist_events.py and decode_assistdiag.py.
 
 import logging
 import struct
+import time
 
 EVENT_NAMES = {
     1: "start_ack_success", 2: "start_ack_forbidden", 3: "start_ack_empty",
@@ -51,6 +52,16 @@ def decode_link(link):
     out["reset_flags"] = [name for bit, name in RESET_FLAGS if link["reset_raw"] & (1 << bit)]
     return out
 MIN_INTERVAL_S = 3.0   # one capture per instance at most this often
+STATUS_EVENTS = 12     # newest events kept for the status object (Mainsail)
+
+# fa_runtime_config (runtime_config1): RAM-only settings, lost when the ACE resets.
+# name -> (key, default, min, max), as in OpenACE docs/runtime-config-v1.md
+RUNTIME_KEYS = {
+    "preload_mm": (1, 650, 300, 650),
+    "insertion_filter_ms": (2, 500, 500, 3000),
+    "assist_segment_mm": (3, 17, 5, 17),
+    "assist_speed": (4, 28, 10, 28),
+}
 
 
 def _event(seq, tick, tag, count, left, saved, raw):
@@ -142,6 +153,16 @@ class AssistDiagnostics:
     def __init__(self, instance):
         self.instance = instance
         self._last = -1e9
+        self.last = {}        # latest capture, exported in the instance status
+        self.runtime = None   # latest runtime_config reply (effective values)
+
+    def status(self):
+        out = dict(self.last)
+        if getattr(self, "snapshot", None):
+            out["snapshot"] = self.snapshot
+        if self.runtime is not None:
+            out["runtime_config"] = self.runtime
+        return out
 
     def _caps(self):
         info = getattr(getattr(self.instance, "serial_mgr", None), "device_info", None) or {}
@@ -214,6 +235,15 @@ class AssistDiagnostics:
             logging.info(f"{tag}: link {link}")
             link_txt += (f"; frames ok {link['crc_valid']}, bad CRC {link['crc_invalid']},"
                          f" reset flags {'+'.join(link['reset_flags']) or 'none'}")
+        presence, loss = st.get("input") or (None, None)
+        self.last = {
+            "time": time.time(), "reason": st.get("reason", ""), "partial": partial,
+            "sequence": st.get("seq"), "capacity": st.get("cap"),
+            "events": [{k: ev[k] for k in ("seq", "tick", "event", "slot", "count")}
+                       for ev in events[-STATUS_EVENTS:]],
+            "link": link, "watchdog": st.get("watchdog"),
+            "input_presence": presence, "last_input_loss": loss,
+        }
         self.instance.gcode.respond_info(
             f"{tag}: {len(events)} of {st.get('seq')} assist events (capacity {st.get('cap')})"
             f"{' - partial' if partial else ''}, latest: {last}{link_txt}")
@@ -236,13 +266,15 @@ class AssistDiagnostics:
                 logging.info(f"{tag}: feed_assist status {fa}")
             # the serial manager calls back with response= as a keyword
             if events_ok and self._pages():
-                self._request_page(tag, {"events": []}, 0)
+                self._request_page(tag, {"events": [], "reason": reason}, 0)
             elif events_ok:
                 inst.send_request(inst.protocol.build_debug_request("get_assist_events", {}),
                                   lambda response: self._on_events(tag, response))
             if diag_ok:
                 inst.send_request(inst.protocol.build_debug_request("get_assist_diagnostics", {}),
                                   lambda response: self._on_snapshot(tag, response))
+            if self.runtime_supported():
+                self.runtime_config()
             return True
         except Exception as e:
             logging.warning(f"ACE: diagnostics capture failed ({reason}): {e}")
@@ -268,3 +300,41 @@ class AssistDiagnostics:
             return
         logging.info(f"{tag}: raw snapshot {reply.get('result', {}).get('snapshot')}")
         logging.info(f"{tag}: snapshot {snap}")
+        self.snapshot = {k: snap[k] for k in ("uptime_ms", "op", "selector", "motor_error", "slot_states")}
+
+    # ------------------------------------------------------------------
+    # fa_runtime_config
+    def runtime_supported(self):
+        info = getattr(getattr(self.instance, "serial_mgr", None), "device_info", None) or {}
+        return bool(info.get("fa_runtime_config"))
+
+    def runtime_config(self, writes=(), done=None):
+        """Read the runtime settings, or write [(name, value)] one request at a
+        time (the firmware takes one key per request, only while idle). done(lines)
+        gets one line per request. The effective values end up in self.runtime."""
+        inst = self.instance
+        todo = list(writes) or [None]
+        lines = []
+
+        def send():
+            item = todo.pop(0)
+            params = {} if item is None else {"key": RUNTIME_KEYS[item[0]][0], "value": int(item[1])}
+            inst.send_request(inst.protocol.build_debug_request("runtime_config", params),
+                              lambda response: reply(item, response))
+
+        def reply(item, response):
+            r = (response or {}).get("result")
+            if isinstance(r, dict) and r.get("schema") == 1:
+                self.runtime = {k: r.get(k) for k in ("available", *RUNTIME_KEYS)}
+            code = (response or {}).get("code")
+            msg = (response or {}).get("msg", "no response")
+            if item is not None:
+                lines.append(f"{item[0]}={item[1]}: {'ok' if code == 0 else msg}")
+            elif code != 0:
+                lines.append(f"read failed: {msg}")
+            if todo:
+                send()
+            elif done is not None:
+                done(lines)
+
+        send()

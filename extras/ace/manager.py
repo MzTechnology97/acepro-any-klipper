@@ -3721,7 +3721,9 @@ class AceManager:
     STAT_NAMES = ("tool_changes", "purge_mm", "cuts",
                   # SV08 health counters
                   "loads", "runout_swaps", "unloads", "tip_forms", "refeeds",
-                  "feed_assist_restores", "disconnects", "tangle_pauses")
+                  "feed_assist_restores", "disconnects", "tangle_pauses",
+                  # OpenACE firmware reports (fa_arm_status / fa_input_loss)
+                  "assist_drops", "input_losses")
 
     def record_stat(self, name, amount=1):
         """Add to a persistent usage counter (cuts, tool changes, purged mm)."""

@@ -2532,6 +2532,10 @@ class AceInstance:
 
             # Detect device-side feed assist loss (ACE2) and queue a restore
             self._reconcile_feed_assist_state()
+            try:
+                self._check_input_loss()
+            except Exception as e:
+                logging.warning(f"ACE[{self.instance_num}]: input loss check failed: {e}")
 
             # Restore pending feed assist after first successful heartbeat
             self._maybe_restore_pending_feed_assist()
@@ -2650,6 +2654,10 @@ class AceInstance:
 
     def _reconcile_ace1_feed_assist(self):
         slot = self._feed_assist_index
+        if isinstance(self._info.get("feed_assist"), dict):
+            self._ace1_fa_base = None
+            self._reconcile_reported_feed_assist(slot, self._info["feed_assist"])
+            return
         count = self._info.get("feed_assist_count")
         if count is None or self._is_slot_empty(slot):
             self._ace1_fa_base = None
@@ -2681,6 +2689,60 @@ class AceInstance:
         self.capture_diagnostics("feed assist stalled")
         self._pending_feed_assist_restore = slot
         self._feed_assist_restore_attempts = 0
+
+    # SV08: OpenACE fa_arm_status firmware reports the assist phase and why it last
+    # stopped, so a drop is seen directly instead of through feed_assist_count.
+    def _reconcile_reported_feed_assist(self, slot, fa):
+        if fa.get("phase") != "off" or self._manager_toolchange_in_progress():
+            self._fa_off_streak = 0
+            self._fa_drop_handled = None
+            return
+        self._fa_off_streak = getattr(self, "_fa_off_streak", 0) + 1
+        if self._fa_off_streak < 2:   # two heartbeats: not a sample taken while arming
+            return
+        reason = fa.get("last_stop_reason") or "unknown"
+        if getattr(self, "_fa_drop_handled", None) == (slot, reason):
+            return   # once per drop: a restore that keeps failing does not loop
+        self._fa_drop_handled = (slot, reason)
+        self._record_stat("assist_drops")
+        self.capture_diagnostics(f"feed assist stopped: {reason}")
+        tool = self.tool_offset + slot
+        if reason == "presence_absent" or self._is_slot_empty(slot):
+            # the spool left the ACE input: nothing to push, the runout path takes over
+            self.gcode.respond_info(
+                f"ACE[{self.instance_num}]: feed assist on T{tool} stopped - the ACE lost the"
+                f" filament at its input (spool end or pulled strand)")
+            return
+        now = self.reactor.monotonic()
+        recent = [t for t in getattr(self, "_fa_auto_restores", []) if now - t < 120.0]
+        if len(recent) >= 3:
+            self.gcode.respond_info(
+                f"ACE[{self.instance_num}]: feed assist on T{tool} stopped by the ACE again"
+                f" ({reason}) - not restoring, it dropped 3 times in 2 minutes")
+            return
+        self._fa_auto_restores = recent + [now]
+        self.gcode.respond_info(
+            f"ACE[{self.instance_num}]: feed assist on T{tool} stopped by the ACE ({reason})"
+            f" - restoring")
+        self._pending_feed_assist_restore = slot
+        self._feed_assist_restore_attempts = 0
+
+    def _check_input_loss(self):
+        """SV08: OpenACE fa_input_loss firmware keeps the last input loss it confirmed
+        while assisting (2 s without filament). Report each new one once."""
+        if "last_input_loss" not in self._info:
+            return   # firmware without it, or a long reply that left it out
+        loss = self._info.get("last_input_loss")
+        key = (loss.get("slot"), loss.get("tick")) if isinstance(loss, dict) else None
+        prev = getattr(self, "_input_loss_key", "unset")
+        self._input_loss_key = key
+        if prev == "unset" or key is None or key == prev:
+            return   # first sample after connecting is history, not news
+        self._record_stat("input_losses")
+        self.gcode.respond_info(
+            f"ACE[{self.instance_num}]: the ACE lost T{self.tool_offset + key[0]}'s filament"
+            f" at its input while assisting (no filament for 2 s)")
+        self.capture_diagnostics("input loss")
 
     def _maybe_restore_pending_feed_assist(self):
         """
@@ -2988,6 +3050,12 @@ class AceInstance:
 
             for key, value in normalized_info.items():
                 status.setdefault(key, value)
+            # SV08: OpenACE capabilities (feed assist diagnostics, watchdog, ...)
+            status["firmware_features"] = {
+                k: v for k, v in device_info.items()
+                if k.startswith("fa_") or k == "preload_defer"}
+        diag = getattr(self, "_assist_diag", None)
+        status["diagnostics"] = diag.status() if diag is not None else {}
 
         # Protocol-aware fallback label when the device does not report model metadata.
         if not status.get("model") and self.protocol_name == "ace2_proto":

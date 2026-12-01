@@ -2730,6 +2730,54 @@ def cmd_ACE_RESET_STATS(gcmd):
     gcmd.respond_info("ACE: Counters reset: " + ", ".join(names))
 
 
+def _diag_instances(gcmd):
+    if "INSTANCE" in gcmd.get_command_parameters():
+        return [ace_get_instance(gcmd)]
+    return [ACE_INSTANCES[n] for n in sorted(ACE_INSTANCES)]
+
+
+def cmd_ACE_DIAG(gcmd):
+    """Read the OpenACE feed assist diagnostics now (klippy.log, console, Mainsail). [INSTANCE=]"""
+    for ace in _diag_instances(gcmd):
+        if not ace.capture_diagnostics("manual"):
+            gcmd.respond_info(f"ACE[{ace.instance_num}]: no diagnostics (firmware without them,"
+                              f" or read less than 3 s ago)")
+
+
+def cmd_ACE_RUNTIME_CONFIG(gcmd):
+    """OpenACE runtime settings (RAM only, reset with the ACE). No values: read.
+    [INSTANCE=0] [PRELOAD_MM=] [INSERTION_FILTER_MS=] [ASSIST_SEGMENT_MM=] [ASSIST_SPEED=] [RESET=1]"""
+    from .assist_diag import RUNTIME_KEYS
+    ace = ace_get_instance(gcmd)
+    diag = getattr(ace, "_assist_diag", None)
+    if diag is None:
+        from .assist_diag import AssistDiagnostics
+        diag = ace._assist_diag = AssistDiagnostics(ace)
+    if not diag.runtime_supported():
+        raise gcmd.error(f"ACE[{ace.instance_num}]: this firmware has no runtime settings")
+    writes = []
+    for name, (_key, default, lo, hi) in RUNTIME_KEYS.items():
+        if gcmd.get_int("RESET", 0):
+            writes.append((name, default))
+            continue
+        value = gcmd.get_int(name.upper(), None)
+        if value is None:
+            continue
+        if not lo <= value <= hi:
+            raise gcmd.error(f"{name.upper()} must be {lo}..{hi}")
+        writes.append((name, value))
+    if writes and get_printer().lookup_object("print_stats").get_status(
+            ace.reactor.monotonic())["state"] in ("printing", "paused"):
+        raise gcmd.error("ACE runtime settings can only be changed with no print running")
+
+    def done(lines):
+        values = diag.runtime or {}
+        shown = ", ".join(f"{n} {values.get(n)}" for n in RUNTIME_KEYS)
+        gcmd.respond_info(f"ACE[{ace.instance_num}]: runtime settings: {shown}"
+                          + "".join("\n  " + line for line in lines))
+    diag.runtime_config(writes, done)
+
+
 ACE_COMMANDS = [
     ("ACE_GET_STATUS", cmd_ACE_GET_STATUS, "Query ACE status. [INSTANCE=] (omit for all), VERBOSE=1 for detailed output"),
     ("ACE_GET_CONNECTION_STATUS", cmd_ACE_GET_CONNECTION_STATUS,
@@ -2792,6 +2840,10 @@ ACE_COMMANDS = [
     ("ACE_SET_RUNOUT_ORDER", cmd_ACE_SET_RUNOUT_ORDER,
      "Runout order of identical spools: ORDER=2,1,0 or ORDER=AUTO"),
     ("ACE_SET_PHASE", cmd_ACE_SET_PHASE, "Set the shown tool-change step: PHASE=heat|cut|retract|load|purge|wipe [DROP=<step>]"),
+    ("ACE_DIAG", cmd_ACE_DIAG, "Read the OpenACE feed assist diagnostics now [INSTANCE=]"),
+    ("ACE_RUNTIME_CONFIG", cmd_ACE_RUNTIME_CONFIG,
+     "OpenACE runtime settings: [INSTANCE=] [PRELOAD_MM=] [INSERTION_FILTER_MS=] [ASSIST_SEGMENT_MM=]"
+     " [ASSIST_SPEED=] [RESET=1], no values reads them"),
     ("ACE_RESET_STATS", cmd_ACE_RESET_STATS, "Reset usage counters [WHAT=cuts|tool_changes|purge_mm]"),
     ("ACE_SET_ENDLESS_SPOOL_MODE", cmd_ACE_SET_ENDLESS_SPOOL_MODE,
      "Set endless spool match mode. MODE=exact|material|next"),

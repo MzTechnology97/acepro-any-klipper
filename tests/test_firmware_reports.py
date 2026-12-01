@@ -1,0 +1,120 @@
+"""SV08: reactions to what OpenACE firmware reports (assist phase, input loss, runtime settings)."""
+import unittest
+from unittest.mock import Mock
+
+from ace.assist_diag import AssistDiagnostics
+from ace.instance import AceInstance
+
+OFF = {"requested_slot": None, "active_slot": None, "armed": False, "phase": "off"}
+
+
+def make():
+    inst = AceInstance.__new__(AceInstance)
+    inst.instance_num = 0
+    inst._feed_assist_index = 1
+    inst._pending_feed_assist_restore = -1
+    inst._feed_assist_restore_attempts = 5
+    inst._info = {"feed_assist": dict(OFF, phase="armed_wait_buffer", last_stop_reason="none")}
+    inst._is_slot_empty = Mock(return_value=False)
+    inst._manager_toolchange_in_progress = Mock(return_value=False)
+    inst.capture_diagnostics = Mock()
+    inst._record_stat = Mock()
+    inst.gcode = Mock()
+    inst.reactor = Mock()
+    inst.reactor.monotonic = Mock(return_value=100.0)
+    return inst
+
+
+def beat(inst, n=1):
+    for _ in range(n):
+        inst._reconcile_ace1_feed_assist()
+
+
+class TestReportedAssist(unittest.TestCase):
+    def drop(self, inst, reason):
+        inst._info["feed_assist"] = dict(OFF, last_stop_reason=reason)
+
+    def test_host_silence_is_restored_once(self):
+        inst = make()
+        beat(inst)
+        self.drop(inst, "host_silence")
+        beat(inst)                                   # one sample is not enough
+        self.assertEqual(inst._pending_feed_assist_restore, -1)
+        beat(inst)
+        self.assertEqual(inst._pending_feed_assist_restore, 1)
+        inst._record_stat.assert_called_with("assist_drops")
+        inst._pending_feed_assist_restore = -1       # the restore failed for good
+        beat(inst, 5)
+        self.assertEqual(inst._pending_feed_assist_restore, -1)   # no loop
+
+    def test_input_loss_is_not_restored(self):
+        inst = make()
+        self.drop(inst, "presence_absent")
+        beat(inst, 3)
+        self.assertEqual(inst._pending_feed_assist_restore, -1)
+        self.assertIn("lost the filament", inst.gcode.respond_info.call_args[0][0])
+
+    def test_toolchange_is_left_alone(self):
+        inst = make()
+        inst._manager_toolchange_in_progress.return_value = True
+        self.drop(inst, "host_stop_requested")
+        beat(inst, 3)
+        self.assertEqual(inst._pending_feed_assist_restore, -1)
+
+    def test_three_drops_in_two_minutes_stop_restoring(self):
+        inst = make()
+        for i in range(4):
+            inst._pending_feed_assist_restore = -1
+            inst._info["feed_assist"] = dict(OFF, phase="commanded_push", last_stop_reason="none")
+            beat(inst)                               # assist came back
+            self.drop(inst, "communication_not_ready")
+            beat(inst, 2)
+            self.assertEqual(inst._pending_feed_assist_restore, 1 if i < 3 else -1)
+        inst.reactor.monotonic.return_value = 300.0  # later on it may restore again
+        inst._info["feed_assist"]["phase"] = "commanded_push"
+        beat(inst)
+        self.drop(inst, "communication_not_ready")
+        beat(inst, 2)
+        self.assertEqual(inst._pending_feed_assist_restore, 1)
+
+
+class TestInputLoss(unittest.TestCase):
+    def test_only_new_losses_are_reported(self):
+        inst = make()
+        inst._info = {"last_input_loss": {"slot": 2, "tick": 4200}}
+        inst._check_input_loss()                     # history at connect
+        inst._check_input_loss()
+        inst._record_stat.assert_not_called()
+        inst._info = {"last_input_loss": {"slot": 1, "tick": 9000}}
+        inst._check_input_loss()
+        inst._record_stat.assert_called_once_with("input_losses")
+        self.assertIn("T1", inst.gcode.respond_info.call_args[0][0])
+        inst._info = {}                              # long reply without the field
+        inst._check_input_loss()
+        inst._info = {"last_input_loss": {"slot": 1, "tick": 9000}}
+        inst._check_input_loss()
+        self.assertEqual(inst._record_stat.call_count, 1)
+
+
+class TestRuntimeConfig(unittest.TestCase):
+    def test_writes_go_one_at_a_time(self):
+        inst = Mock()
+        inst.serial_mgr.device_info = {"fa_runtime_config": 1}
+        sent = []
+        inst.send_request = lambda request, callback: sent.append(callback)
+        diag = AssistDiagnostics(inst)
+        self.assertTrue(diag.runtime_supported())
+        lines = []
+        diag.runtime_config([("preload_mm", 400), ("assist_speed", 20)], lines.extend)
+        self.assertEqual(inst.protocol.build_debug_request.call_args[0], ("runtime_config", {"key": 1, "value": 400}))
+        values = {"schema": 1, "available": True, "preload_mm": 650, "insertion_filter_ms": 500,
+                  "assist_segment_mm": 17, "assist_speed": 28}
+        sent[0](response={"code": 1, "msg": "busy", "result": values})   # real idle reply
+        self.assertEqual(inst.protocol.build_debug_request.call_args[0], ("runtime_config", {"key": 4, "value": 20}))
+        sent[1](response={"code": 0, "msg": "success", "result": dict(values, assist_speed=20)})
+        self.assertEqual(lines, ["preload_mm=400: busy", "assist_speed=20: ok"])
+        self.assertEqual(diag.status()["runtime_config"]["assist_speed"], 20)
+
+
+if __name__ == "__main__":
+    unittest.main()
