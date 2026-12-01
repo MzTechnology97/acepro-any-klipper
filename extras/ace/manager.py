@@ -1145,6 +1145,23 @@ class AceManager:
                 return not instant  # clear=True means filament absent
         return bool(sensor.filament_present)
 
+    def _rdm_already_clear(self, instance, local_slot, tool_index, was_parked):
+        """SV08: the RDM sensor sits 140 mm after the splitter. With it clear, this
+        tool's filament is behind it: parked already (no retract), or at most a tip
+        between splitter and sensor (short retract, parkposition_to_rdm_length). The
+        full park-to-toolhead retract + overshoot (~1.3 m) only pulled the spool out
+        of the ACE - 2026-12-01, a stuck Orbiter sensor lever, on every retry."""
+        if was_parked:
+            self.gcode.respond_info(
+                f"ACE: splitter sensor clear and T{tool_index} already parked - no further ACE retract")
+            return True
+        dist = self._get_config_for_tool(tool_index, "parkposition_to_rdm_length")
+        self.gcode.respond_info(
+            f"ACE: splitter sensor clear - short retract of T{tool_index} ({dist}mm) to clear the splitter")
+        instance._retract(local_slot, dist, instance.retract_speed)
+        instance.set_slot_park_state(local_slot, SLOT_PARK_STATE_PARKED)
+        return True
+
     def is_filament_path_free_instant(self):
         """Check if filament path is clear using instantaneous sensor reads.
 
@@ -1799,6 +1816,8 @@ class AceManager:
                 parkposition_to_toolhead_length = self._get_config_for_tool(
                     tool_index, "parkposition_to_toolhead_length"
                 )
+                # before the retract below marks it unknown
+                was_parked = getattr(instance, "slot_park_state", [None] * 4)[local_slot] == SLOT_PARK_STATE_PARKED
 
                 # Disable feed assist BEFORE any motion — feed assist pushes
                 # filament forward and would fight both the extruder retract
@@ -1856,6 +1875,8 @@ class AceManager:
                             length=parkposition_to_toolhead_length + retract_length,
                             overshoot_length=instance.rdm_overshoot_length
                         )
+                    elif self.has_rdm_sensor():
+                        unload_ok = self._rdm_already_clear(instance, local_slot, tool_index, was_parked)
                     else:
                         unload_ok = instance._smart_unload_slot(
                             local_slot,
@@ -1872,11 +1893,18 @@ class AceManager:
                         self._restore_heater_if_idle()
                     return True
                 else:
+                    toolhead_only = self.has_rdm_sensor() and not self.get_instant_switch_state(SENSOR_RDM)
+                    if toolhead_only:
+                        self.gcode.respond_info(
+                            "ACE: the toolhead sensor still sees filament with the splitter sensor clear: "
+                            "stuck sensor lever or a piece of filament at the toolhead - check the Orbiter. "
+                            "The ACE slots stay parked.")
                     # Same escalation as the toolhead-clear branch above: the
                     # coordinated retract of the known tool did not free the
                     # path, so another slot's filament is the blocker. Only
-                    # for the operator-level no-TOOL invocation.
-                    if cycle_on_blocked:
+                    # for the operator-level no-TOOL invocation. Not when the
+                    # splitter is clear: no ACE slot can be the blocker then.
+                    if cycle_on_blocked and not toolhead_only:
                         self.gcode.respond_info(
                             f"ACE: Path still blocked after coordinated retract of "
                             f"T{tool_index} - falling back to cycling all slots"

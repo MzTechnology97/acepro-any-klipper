@@ -43,5 +43,30 @@ class TestTogether(unittest.TestCase):
         self.assertEqual(log.count("G1 E-60.0 F600.0"), 1)
 
 
+class TestSplitterAlreadyClear(unittest.TestCase):
+    """2026-12-01: a stuck Orbiter lever kept the toolhead sensor on; each retry pulled
+    ~1.3 m more until the spool left the ACE. With the splitter sensor clear, at most
+    the short splitter retract."""
+
+    def mgr(self):
+        mgr = AceManager.__new__(AceManager)
+        mgr.gcode = Mock()
+        mgr._get_config_for_tool = Mock(return_value=200)
+        inst = Mock(retract_speed=50)
+        return mgr, inst
+
+    def test_parked_slot_is_not_pulled(self):
+        mgr, inst = self.mgr()
+        self.assertTrue(mgr._rdm_already_clear(inst, 2, 2, was_parked=True))
+        inst._retract.assert_not_called()
+
+    def test_unparked_slot_gets_only_the_splitter_retract(self):
+        mgr, inst = self.mgr()
+        self.assertTrue(mgr._rdm_already_clear(inst, 2, 2, was_parked=False))
+        inst._retract.assert_called_once_with(2, 200, 50)
+        mgr._get_config_for_tool.assert_called_once_with(2, "parkposition_to_rdm_length")
+        inst.set_slot_park_state.assert_called_once_with(2, manager_mod.SLOT_PARK_STATE_PARKED)
+
+
 if __name__ == "__main__":
     unittest.main()
