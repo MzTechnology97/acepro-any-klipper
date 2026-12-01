@@ -111,12 +111,13 @@ class TestRuntimeKeys(unittest.TestCase):
 class TestApplyAtConnect(unittest.TestCase):
     """unwind1a host_stop_rewind_mm lives in the ACE's RAM: the driver writes it again."""
 
-    def inst(self, value, info, preload=-1):
+    def inst(self, value, info, preload=-1, preload_mm=-1):
         inst = AceInstance.__new__(AceInstance)
         inst.instance_num = 0
         inst.gcode = Mock()
         inst.runtime_host_stop_rewind_mm = value
         inst.runtime_auto_preload_mode = preload
+        inst.runtime_preload_mm = preload_mm
         inst.serial_mgr = Mock(device_info=info)
         inst._assist_diag = Mock()
         return inst
@@ -134,6 +135,12 @@ class TestApplyAtConnect(unittest.TestCase):
         inst = self.inst(3, {"fa_host_stop_rewind": 1}, preload=0)   # unwind1a: no key 6
         inst.apply_runtime_settings()
         self.assertEqual(inst._assist_diag.runtime_config.call_args[0][0], [("host_stop_rewind_mm", 3)])
+
+    def test_preload_length_with_coordinated_mode(self):
+        inst = self.inst(3, {"fa_host_stop_rewind": 1, "fa_auto_preload_mode": 1}, preload=2, preload_mm=350)
+        inst.apply_runtime_settings()
+        self.assertEqual(inst._assist_diag.runtime_config.call_args[0][0],
+                         [("preload_mm", 350), ("host_stop_rewind_mm", 3), ("auto_preload_mode", 2)])
 
     def test_left_alone(self):
         for value, info in ((-1, {"fa_host_stop_rewind": 1}), (3, {"fa_runtime_config": 1})):

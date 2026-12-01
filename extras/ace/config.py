@@ -261,6 +261,10 @@ def read_ace_config(config):
     # (the ACE keeps it in RAM only). -1 = leave the firmware value (stock 13)
     ace_config["runtime_host_stop_rewind_mm"] = config.getint(
         "runtime_host_stop_rewind_mm", -1, minval=-1, maxval=13)
+    # OpenACE runtime_config1: mm the ACE pushes a new spool on its automatic preload
+    # (300..650, stock 650); SV08: shorter than the ACE -> splitter tube. -1 = leave it
+    ace_config["runtime_preload_mm"] = config.getint(
+        "runtime_preload_mm", -1, minval=-1, maxval=650)
     # OpenACE preloadmode1a: automatic preload 0 off, 1 stock, 2 coordinated; -1 = leave it
     ace_config["runtime_auto_preload_mode"] = config.getint(
         "runtime_auto_preload_mode", -1, minval=-1, maxval=2)

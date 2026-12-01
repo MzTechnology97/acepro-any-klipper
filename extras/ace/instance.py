@@ -153,6 +153,7 @@ class AceInstance:
         self.load_buffer_preload_length = float(ace_config.get("load_buffer_preload_length", 0.))
         self.runtime_host_stop_rewind_mm = int(ace_config.get("runtime_host_stop_rewind_mm", -1))
         self.runtime_auto_preload_mode = int(ace_config.get("runtime_auto_preload_mode", -1))
+        self.runtime_preload_mm = int(ace_config.get("runtime_preload_mm", -1))
         self.toolhead_slow_loading_speed = float(ace_config["toolhead_slow_loading_speed"])
         self.heartbeat_interval = float(ace_config["heartbeat_interval"])
         self.max_dryer_temperature = float(ace_config["max_dryer_temperature"])
@@ -340,13 +341,14 @@ class AceInstance:
 
     def apply_runtime_settings(self):
         """SV08: write the configured OpenACE RAM-only settings again, since the ACE
-        forgets them on every reset (unwind1a host_stop_rewind_mm, preloadmode1a
-        auto_preload_mode). Never raises; a refusal (busy, e.g. assist restored
+        forgets them on every reset (preload_mm, unwind1a host_stop_rewind_mm,
+        preloadmode1a auto_preload_mode). Never raises; a refusal (busy, e.g. assist restored
         mid-print) leaves the firmware value."""
         try:
             from .assist_diag import runtime_keys
             keys = runtime_keys(getattr(self.serial_mgr, "device_info", None))
             writes = [(name, value) for name, value in (
+                ("preload_mm", getattr(self, "runtime_preload_mm", -1)),
                 ("host_stop_rewind_mm", getattr(self, "runtime_host_stop_rewind_mm", -1)),
                 ("auto_preload_mode", getattr(self, "runtime_auto_preload_mode", -1)))
                 if value >= 0 and name in keys]
