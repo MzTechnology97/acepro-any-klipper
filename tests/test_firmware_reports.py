@@ -115,6 +115,21 @@ class TestRuntimeConfig(unittest.TestCase):
         self.assertEqual(lines, ["preload_mm=400: busy", "assist_speed=20: ok"])
         self.assertEqual(diag.status()["runtime_config"]["assist_speed"], 20)
 
+    def test_busy_write_names_the_blocker(self):
+        inst = Mock()
+        sent = []
+        inst.send_request = lambda request, callback: sent.append(callback)
+        diag = AssistDiagnostics(inst)
+        lines = []
+        diag.runtime_config([("preload_mm", 650)], lines.extend)
+        # runtime_config2 reply recorded on the SV08's ACE right after the flash
+        sent[0](response={"code": 1, "msg": "busy", "result": {
+            "schema": 1, "available": True, "preload_mm": 650, "insertion_filter_ms": 500,
+            "assist_segment_mm": 17, "assist_speed": 28, "idle_blockers": 4,
+            "selector_saved_residual_pulses": 8583, "presence_cache_raw": [0, 1, 1, 0]}})
+        self.assertEqual(lines, ["preload_mm=650: busy (fault observed)"])
+        self.assertEqual(diag.status()["runtime_config"]["blocked_by"], ["fault observed"])
+
 
 if __name__ == "__main__":
     unittest.main()

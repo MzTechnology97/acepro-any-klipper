@@ -62,6 +62,18 @@ RUNTIME_KEYS = {
     "assist_segment_mm": (3, 17, 5, 17),
     "assist_speed": (4, 28, 10, 28),
 }
+# runtime_config2: why the firmware refuses a write (idle_blockers bit mask)
+IDLE_BLOCKERS = (
+    (1, "no memory for the settings"), (2, "USB not ready"), (4, "fault observed"),
+    (8, "ACE busy"), (16, "feed assist owns the unit"), (32, "feed assist active"),
+    (64, "feed or unwind pending"), (128, "motor moving"), (256, "filament motor residual"),
+    (512, "selector not in position"), (1024, "a slot is busy"), (2048, "insertion pending"),
+    (4096, "invalid queue"), (8192, "preload queued"), (16384, "RFID reading"),
+)
+
+
+def blocker_names(mask):
+    return [name for bit, name in IDLE_BLOCKERS if (mask or 0) & bit]
 
 
 def _event(seq, tick, tag, count, left, saved, raw):
@@ -326,10 +338,15 @@ class AssistDiagnostics:
             r = (response or {}).get("result")
             if isinstance(r, dict) and r.get("schema") == 1:
                 self.runtime = {k: r.get(k) for k in ("available", *RUNTIME_KEYS)}
+                if isinstance(r.get("idle_blockers"), int):
+                    self.runtime["idle_blockers"] = r["idle_blockers"]
+                    self.runtime["blocked_by"] = blocker_names(r["idle_blockers"])
             code = (response or {}).get("code")
             msg = (response or {}).get("msg", "no response")
             if item is not None:
-                lines.append(f"{item[0]}={item[1]}: {'ok' if code == 0 else msg}")
+                why = ", ".join(blocker_names(r.get("idle_blockers"))) if isinstance(r, dict) else ""
+                lines.append(f"{item[0]}={item[1]}: {'ok' if code == 0 else msg}"
+                             + (f" ({why})" if code != 0 and why else ""))
             elif code != 0:
                 lines.append(f"read failed: {msg}")
             if todo:
