@@ -115,6 +115,37 @@ class TestLink(unittest.TestCase):
         self.assertIn("external_pin+power+software", summary)
 
 
+class TestWatchdog(unittest.TestCase):
+    """watchdog1 page 0 recorded on the SV08's ACE right after the flash, then latched."""
+    RESULT = {"schema": 2, "sequence": 1, "capacity": 32, "page": 0, "first": 1, "count": 1,
+              "records": "540c00000cff020200000000000000000000000000f63200",
+              "assist_watchdog": {"timeout_ms": 30000, "tracked_slot": None, "latched": False,
+                                  "heartbeat_age_ms": 0}}
+
+    def summary(self, watchdog):
+        inst = Mock()
+        inst.instance_num = 0
+        inst.serial_mgr.device_info = {"fa_events": 1, "fa_events_pages": 1}
+        inst.reactor.monotonic = Mock(return_value=100.0)
+        sent = []
+        inst.send_request = lambda request, callback: sent.append(callback)
+        AssistDiagnostics(inst).capture("pause")
+        sent[0](response={"code": 0, "result": dict(self.RESULT, assist_watchdog=watchdog)})
+        return inst.gcode.respond_info.call_args[0][0]
+
+    def test_idle_watchdog_is_quiet(self):
+        self.assertNotIn("watchdog", self.summary(self.RESULT["assist_watchdog"]))
+
+    def test_latched_watchdog_is_reported(self):
+        wd = {"timeout_ms": 30000, "tracked_slot": 1, "latched": True, "heartbeat_age_ms": 30001}
+        self.assertIn("watchdog STOPPED assist on slot 1", self.summary(wd))
+
+    def test_event_names(self):
+        rec = "00000000" + "1c010000" + "00" * 16     # tick 0, code 28 on slot 1
+        self.assertEqual(decode_page({"code": 0, "result": dict(
+            self.RESULT, records=rec)})[3][0]["event"], "assist_host_silence_latched")
+
+
 class TestCapture(unittest.TestCase):
     def make(self, info):
         inst = Mock()

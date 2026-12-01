@@ -31,6 +31,8 @@ EVENT_NAMES = {
     23: "persistent_rearm_requested", 24: "persistent_intent_revoked",
     25: "persistent_lease_stop", 26: "persistent_internal_abort",
     27: "assist_presence_absent_2000ms",
+    # fa_assist_watchdog_ms firmware (watchdog1): no host get_status for 30 s while assisting
+    28: "assist_host_silence_latched", 29: "assist_watchdog_stop_requested",
 }
 RESET_FLAGS = ((26, "external_pin"), (27, "power"), (28, "software"),
                (29, "free_watchdog"), (30, "window_watchdog"), (31, "low_power"))
@@ -168,6 +170,9 @@ class AssistDiagnostics:
                 st["link"] = decode_link((reply.get("result") or {}).get("link"))
             except Exception as e:
                 logging.info(f"{tag}: link diagnostics unreadable ({e})")
+            wd = (reply.get("result") or {}).get("assist_watchdog")
+            if isinstance(wd, dict):
+                st["watchdog"] = wd
         elif (seq, cap) != (st["seq"], st["cap"]):
             # new events arrived between pages: do not merge inconsistent ranges
             logging.info(f"{tag}: events changed while reading (sequence {st['seq']} -> {seq})")
@@ -189,6 +194,12 @@ class AssistDiagnostics:
         fa = (getattr(self.instance, "_info", None) or {}).get("feed_assist")
         if isinstance(fa, dict):
             link_txt += (f"; assist {fa.get('phase')}, last stop {fa.get('last_stop_reason')}")
+        wd = st.get("watchdog")
+        if wd:
+            logging.info(f"{tag}: assist watchdog {wd}")
+            if wd.get("latched"):
+                link_txt += (f"; watchdog STOPPED assist on slot {wd.get('tracked_slot')}"
+                             f" (no host status for {wd.get('timeout_ms')} ms)")
         if link:
             logging.info(f"{tag}: link {link}")
             link_txt += (f"; frames ok {link['crc_valid']}, bad CRC {link['crc_invalid']},"
