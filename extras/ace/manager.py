@@ -1362,21 +1362,24 @@ class AceManager:
                 ace_inst._disable_feed_assist(local_slot)
 
             ace_inst.wait_ready()
-            ace_inst._retract(local_slot, length=retract_length, speed=retract_speed)
+            extruder_started = []
 
-            self.gcode.run_script_from_command("M83")  # Relative extrusion
-            self.gcode.run_script_from_command(f"G1 E-{retract_length} F{retract_speed_mmmin}")
+            def start_extruder():
+                # SV08: the extruder retracts together with the ACE. Run one after the
+                # other, the ACE pulled for seconds against the filament the Orbiter still
+                # gripped and the tension tripped the Orbiter tangle switch.
+                self.gcode.run_script_from_command("M83")  # Relative extrusion
+                self.gcode.run_script_from_command(f"G1 E-{retract_length} F{retract_speed_mmmin}")
+                extruder_started.append(True)
+                self._start_queued_toolhead_moves()
+
+            ace_inst._retract(local_slot, length=retract_length, speed=retract_speed,
+                              on_retract_started=start_extruder)
+            if not extruder_started:  # the ACE had nothing to pull (slot empty)
+                start_extruder()
 
             ace_inst.wait_ready()
-            motion_time = retract_length / retract_speed
-            safety_margin = 1.0  # 1 second extra
-            total_wait_time = motion_time + safety_margin
-
-            self.gcode.respond_info(
-                f"ACE[{instance_num}]: Waiting {total_wait_time:.1f}s for retraction to complete "
-                f"({motion_time:.1f}s motion + {safety_margin:.1f}s margin)"
-            )
-            ace_inst.dwell(total_wait_time)
+            self._wait_toolhead_move_finished()
 
             max_status_wait = 5.0  # Max 5 seconds to wait for status update
             status_check_start = self.reactor.monotonic()

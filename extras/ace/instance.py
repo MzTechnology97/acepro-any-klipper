@@ -1712,7 +1712,13 @@ class AceInstance:
         self.gcode.respond_info(
             f"ACE[{self.instance_num}]: slot {slot} follows the tip forming park retract "
             f"({length:.0f} mm at {speed:.0f} mm/s)")
-        self.send_request(request, lambda response: None)
+        def refused(response):
+            if not response or response.get("code") != 0 or response.get("msg") == "FORBIDDEN":
+                self.gcode.respond_info(
+                    f"ACE[{self.instance_num}]: slot {slot} did NOT follow the tip forming retract "
+                    f"(ACE replied {response.get('msg') if response else 'nothing'})")
+
+        self.send_request(request, refused)
 
     def _run_preload_park(self, slot):
         try:
