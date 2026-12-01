@@ -35,7 +35,10 @@ EVENT_NAMES = {
     # fa_assist_watchdog_ms firmware (watchdog1): no host get_status for 30 s while assisting
     28: "assist_host_silence_latched", 29: "assist_watchdog_stop_requested",
     30: "runtime_config_changed",   # fa_runtime_config (runtime_config1), aux = key 1..4
+    # fa_hall_trace firmware (halltrace1): aux = decision (bits 0-1) | GPIO mask << 2
+    31: "hall_decision_changed", 32: "assist_context_released",
 }
+HALL_DECISIONS = ("not evaluated", "no demand", "demand")
 RESET_FLAGS = ((26, "external_pin"), (27, "power"), (28, "software"),
                (29, "free_watchdog"), (30, "window_watchdog"), (31, "low_power"))
 
@@ -78,7 +81,7 @@ def blocker_names(mask):
 
 def _event(seq, tick, tag, count, left, saved, raw):
     code, slot, op, aux = struct.pack("<I", tag)
-    return {
+    ev = {
         "seq": seq, "tick": tick, "event": EVENT_NAMES.get(code, f"code{code}"),
         "slot": slot if slot < 4 else None, "op": op, "aux": aux, "count": count,
         "remaining": left, "residual": saved,
@@ -86,6 +89,10 @@ def _event(seq, tick, tag, count, left, saved, raw):
         "comm": (raw >> 17) & 7, "usb": (raw >> 20) & 7,
         "motor_error": bool(raw & (1 << 23)), "selector": raw >> 24,
     }
+    if code == 31:
+        ev["hall"] = {"decision": HALL_DECISIONS[aux & 3] if aux & 3 < 3 else aux & 3,
+                      "gpio_mask": (aux >> 2) & 31}
+    return ev
 
 
 def decode_events(reply):
@@ -155,6 +162,7 @@ def decode_snapshot(reply):
         "comm": chunks[0x02c1][0], "usb": chunks[0x6766][0],
         "assist_slot": slot if slot < 4 else None, "assist_flags": list(chunks[0x72b9][1:]),
         "count": count, "presence": list(sensors[9:5:-1]), "hall1": list(sensors[5:1:-1]),
+        "hall2": sensors[1],
         "selector": list(chunks[0x799c]), "motor_error": motor_error,
         "selector_result": list(struct.unpack("<bb", chunks[0x81a2])),
         "slot_states": list(chunks[0x02e8]),
@@ -251,7 +259,7 @@ class AssistDiagnostics:
         self.last = {
             "time": time.time(), "reason": st.get("reason", ""), "partial": partial,
             "sequence": st.get("seq"), "capacity": st.get("cap"),
-            "events": [{k: ev[k] for k in ("seq", "tick", "event", "slot", "count")}
+            "events": [{k: ev[k] for k in ("seq", "tick", "event", "slot", "count", "hall") if k in ev}
                        for ev in events[-STATUS_EVENTS:]],
             "link": link, "watchdog": st.get("watchdog"),
             "input_presence": presence, "last_input_loss": loss,
@@ -312,7 +320,22 @@ class AssistDiagnostics:
             return
         logging.info(f"{tag}: raw snapshot {reply.get('result', {}).get('snapshot')}")
         logging.info(f"{tag}: snapshot {snap}")
-        self.snapshot = {k: snap[k] for k in ("uptime_ms", "op", "selector", "motor_error", "slot_states")}
+        self.snapshot = {k: snap[k] for k in ("uptime_ms", "op", "selector", "motor_error", "slot_states",
+                                              "hall1", "hall2")}
+        result = reply.get("result") or {}
+        # fa_hall_trace firmware: last sample of the buffer sensors while assist is armed
+        # (mask bits 0-3 = slot Hall1, bit 4 = shared Hall2), null when assist is off
+        for key in ("hall_trace", "assist_stop_complete"):
+            if key in result:
+                self.snapshot[key] = result[key]
+        trace = result.get("hall_trace")
+        if isinstance(trace, dict):
+            decision = trace.get("decision")
+            self.instance.gcode.respond_info(
+                f"{tag}: buffer sensors T{trace.get('slot')}: Hall1 {snap['hall1']}, shared Hall2 {snap['hall2']},"
+                f" last decision {HALL_DECISIONS[decision] if decision in (0, 1, 2) else decision},"
+                f" filtered mask {trace.get('filtered_mask')}, GPIO mask {trace.get('gpio_mask')},"
+                f" {trace.get('changes')} changes in {trace.get('samples')} samples")
 
     # ------------------------------------------------------------------
     # fa_runtime_config

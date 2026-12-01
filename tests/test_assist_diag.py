@@ -154,6 +154,45 @@ class TestWatchdog(unittest.TestCase):
             self.RESULT, records=rec)})[3][0]["event"], "assist_host_silence_latched")
 
 
+class TestHallTrace(unittest.TestCase):
+    """halltrace1 snapshot recorded on the SV08's ACE right after the flash (assist off)."""
+    IDLE = {"id": 10066, "code": 0, "msg": "success", "result": {
+        "schema": 2, "snapshot": (
+            "f075000003020103a8790020d4810020987900200000ff000000000000000000000000ec100208000001010101"
+            "000101000000000000000000000000000000a00f8921000000000000010100010100"),
+        "presence_cache_raw": [0, 1, 1, 0], "selector_label_raw": [90, 48],
+        "hall_trace": None, "assist_stop_complete": True}}
+
+    def snap(self, reply):
+        inst = Mock()
+        diag = AssistDiagnostics(inst)
+        diag._on_snapshot("t", reply)
+        return inst, diag.snapshot
+
+    def test_idle_snapshot(self):
+        inst, s = self.snap(self.IDLE)
+        self.assertEqual((s["hall1"], s["hall2"]), ([1, 1, 1, 1], 0))
+        self.assertIsNone(s["hall_trace"])
+        self.assertTrue(s["assist_stop_complete"])
+        inst.gcode.respond_info.assert_not_called()
+
+    def test_armed_trace_is_reported(self):
+        trace = {"slot": 1, "tick": 10090, "filtered_mask": 29, "gpio_mask": 2, "decision": 1,
+                 "samples": 1000, "changes": 1}     # example from docs/assist-halltrace.md
+        reply = {"code": 0, "result": dict(self.IDLE["result"], hall_trace=trace, assist_stop_complete=False)}
+        inst, s = self.snap(reply)
+        self.assertEqual(s["hall_trace"], trace)
+        text = inst.gcode.respond_info.call_args[0][0]
+        self.assertIn("buffer sensors T1", text)
+        self.assertIn("last decision no demand", text)
+
+    def test_event31(self):
+        rec = "00000000" + "1f010009" + "00" * 16     # code 31 on slot 1, aux 2 << 2 | 1: GPIO mask 2, no demand
+        ev = decode_page({"code": 0, "result": dict(TestWatchdog.RESULT, records=rec)})[3][0]
+        self.assertEqual(ev["event"], "hall_decision_changed")
+        self.assertEqual(ev["hall"], {"decision": "no demand", "gpio_mask": 2})
+
+
 class TestCapture(unittest.TestCase):
     def make(self, info):
         inst = Mock()
