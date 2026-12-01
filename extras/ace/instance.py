@@ -715,6 +715,25 @@ class AceInstance:
         if not self.protocol.feed_assist_causes_busy():
             self.wait_ready()
 
+    def _await_feed_assist_armed(self, slot_index, timeout_s=15.0):
+        """SV08: wait until the ACE reports feed assist armed (fa_arm_status firmware).
+        The ACE accepts the start while its selector still moves and pushes only once
+        armed; an extruder pull before that drains the buffer and tensions the filament
+        against the Orbiter, tripping its tangle switch. Other firmware: no wait."""
+        end = time.time() + timeout_s
+        while True:
+            fa = self._info.get("feed_assist")
+            if not isinstance(fa, dict):
+                return True
+            if fa.get("armed") or fa.get("phase") in ("armed_wait_buffer", "commanded_push"):
+                return True
+            if time.time() >= end:
+                self.gcode.respond_info(
+                    f"ACE[{self.instance_num}]: feed assist on slot {slot_index} not armed after "
+                    f"{timeout_s:.0f}s (phase {fa.get('phase')}), going on")
+                return False
+            self.dwell(0.2)
+
     def _disable_feed_assist(self, slot_index):
         """Disable feed assist and wait until the ACE has stopped."""
         if self._send_feed_assist_stop(slot_index):
@@ -1347,6 +1366,8 @@ class AceInstance:
         # _enable_feed_assist already contains its own post-send wait_ready() (guarded by
         # feed_assist_causes_busy), so a second wait here is redundant for ACE1 and would
         # deadlock on ACE2.
+        # The extruder pulls on alone next (sensor -> nozzle): only once the ACE follows.
+        self._await_feed_assist_armed(local_slot)
 
         return self.extruder_feeding_length
 
