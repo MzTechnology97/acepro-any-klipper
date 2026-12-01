@@ -103,16 +103,20 @@ class TestRuntimeKeys(unittest.TestCase):
         keys = runtime_keys({"fa_runtime_config": 1, "fa_host_stop_rewind": 1})
         self.assertEqual(keys["host_stop_rewind_mm"], (5, 13, 0, 13))
         self.assertIn("assist_speed", keys)
+        self.assertNotIn("auto_preload_mode", keys)
+        keys = runtime_keys({"fa_runtime_config": 1, "fa_auto_preload_mode": 1})
+        self.assertEqual(keys["auto_preload_mode"], (6, 1, 0, 2))
 
 
 class TestApplyAtConnect(unittest.TestCase):
     """unwind1a host_stop_rewind_mm lives in the ACE's RAM: the driver writes it again."""
 
-    def inst(self, value, info):
+    def inst(self, value, info, preload=-1):
         inst = AceInstance.__new__(AceInstance)
         inst.instance_num = 0
         inst.gcode = Mock()
         inst.runtime_host_stop_rewind_mm = value
+        inst.runtime_auto_preload_mode = preload
         inst.serial_mgr = Mock(device_info=info)
         inst._assist_diag = Mock()
         return inst
@@ -120,6 +124,15 @@ class TestApplyAtConnect(unittest.TestCase):
     def test_written_when_configured(self):
         inst = self.inst(3, {"fa_host_stop_rewind": 1})
         self.assertTrue(inst.apply_runtime_settings())
+        self.assertEqual(inst._assist_diag.runtime_config.call_args[0][0], [("host_stop_rewind_mm", 3)])
+
+    def test_preload_mode_written_with_preloadmode1a(self):
+        inst = self.inst(3, {"fa_host_stop_rewind": 1, "fa_auto_preload_mode": 1}, preload=0)
+        self.assertTrue(inst.apply_runtime_settings())
+        self.assertEqual(inst._assist_diag.runtime_config.call_args[0][0],
+                         [("host_stop_rewind_mm", 3), ("auto_preload_mode", 0)])
+        inst = self.inst(3, {"fa_host_stop_rewind": 1}, preload=0)   # unwind1a: no key 6
+        inst.apply_runtime_settings()
         self.assertEqual(inst._assist_diag.runtime_config.call_args[0][0], [("host_stop_rewind_mm", 3)])
 
     def test_left_alone(self):
@@ -130,6 +143,24 @@ class TestApplyAtConnect(unittest.TestCase):
 
 
 class TestRuntimeConfig(unittest.TestCase):
+    def test_preload_policy_fields(self):
+        inst = Mock()
+        sent = []
+        inst.send_request = lambda request, callback: sent.append(callback)
+        diag = AssistDiagnostics(inst)
+        diag.runtime_config([("auto_preload_mode", 0)])
+        self.assertEqual(inst.protocol.build_debug_request.call_args[0], ("runtime_config", {"key": 6, "value": 0}))
+        # example reply from OpenACE docs/assist-preload-mode.md
+        sent[0](response={"code": 0, "msg": "success", "result": {
+            "schema": 1, "available": True, "preload_mm": 650, "insertion_filter_ms": 500,
+            "assist_segment_mm": 17, "assist_speed": 28, "host_stop_rewind_mm": 3,
+            "auto_preload_mode": 0, "loaded_slot_mask": 2, "preload_hold_reason": 1,
+            "preload_queue_raw": [255, 1, 255, 255, 255], "idle_blockers": 8192}})
+        r = diag.status()["runtime_config"]
+        self.assertEqual((r["auto_preload_mode"], r["loaded_slot_mask"], r["preload_hold"]),
+                         (0, 2, "automatic preload disabled"))
+        self.assertEqual(r["preload_queue_raw"], [255, 1, 255, 255, 255])
+
     def test_writes_go_one_at_a_time(self):
         inst = Mock()
         inst.serial_mgr.device_info = {"fa_runtime_config": 1}

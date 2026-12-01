@@ -152,6 +152,7 @@ class AceInstance:
         self.extruder_feeding_speed = float(ace_config["extruder_feeding_speed"])
         self.load_buffer_preload_length = float(ace_config.get("load_buffer_preload_length", 0.))
         self.runtime_host_stop_rewind_mm = int(ace_config.get("runtime_host_stop_rewind_mm", -1))
+        self.runtime_auto_preload_mode = int(ace_config.get("runtime_auto_preload_mode", -1))
         self.toolhead_slow_loading_speed = float(ace_config["toolhead_slow_loading_speed"])
         self.heartbeat_interval = float(ace_config["heartbeat_interval"])
         self.max_dryer_temperature = float(ace_config["max_dryer_temperature"])
@@ -339,19 +340,24 @@ class AceInstance:
 
     def apply_runtime_settings(self):
         """SV08: write the configured OpenACE RAM-only settings again, since the ACE
-        forgets them on every reset (unwind1a host_stop_rewind_mm). Never raises; a
-        refusal (busy, e.g. assist restored mid-print) leaves the stock value."""
+        forgets them on every reset (unwind1a host_stop_rewind_mm, preloadmode1a
+        auto_preload_mode). Never raises; a refusal (busy, e.g. assist restored
+        mid-print) leaves the firmware value."""
         try:
-            value = getattr(self, "runtime_host_stop_rewind_mm", -1)
-            info = getattr(self.serial_mgr, "device_info", None) or {}
-            if value < 0 or not info.get("fa_host_stop_rewind"):
+            from .assist_diag import runtime_keys
+            keys = runtime_keys(getattr(self.serial_mgr, "device_info", None))
+            writes = [(name, value) for name, value in (
+                ("host_stop_rewind_mm", getattr(self, "runtime_host_stop_rewind_mm", -1)),
+                ("auto_preload_mode", getattr(self, "runtime_auto_preload_mode", -1)))
+                if value >= 0 and name in keys]
+            if not writes:
                 return False
             diag = getattr(self, "_assist_diag", None)
             if diag is None:
                 from .assist_diag import AssistDiagnostics
                 diag = self._assist_diag = AssistDiagnostics(self)
             diag.runtime_config(
-                [("host_stop_rewind_mm", value)],
+                writes,
                 lambda lines: self.gcode.respond_info(
                     f"ACE[{self.instance_num}]: runtime setting from the config: " + "; ".join(lines)))
             return True

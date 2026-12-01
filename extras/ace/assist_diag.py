@@ -43,6 +43,11 @@ EVENT_NAMES = {
     34: "unwind_absence_deferred", 35: "unwind_presence_recovered", 36: "unwind_absence_confirmed",
     37: "cleanup_rewind_selected",   # aux = applied nominal length 0..13
     38: "cleanup_rewind_returned",
+    # preloadmode1a (fa_auto_preload_mode): automatic preload policy
+    39: "auto_preload_suppressed",     # mode 0, aux = slot
+    40: "loaded_slot_mask_changed",    # mode 2, aux = mask
+    41: "preload_reservation_held",    # aux = hold reason << 4 | queue head (15 unknown)
+    42: "preload_enqueue_requested",
 }
 HALL_DECISIONS = ("not evaluated", "no demand", "demand")
 RESET_FLAGS = ((26, "external_pin"), (27, "power"), (28, "software"),
@@ -72,9 +77,15 @@ RUNTIME_KEYS = {
     "assist_speed": (4, 28, 10, 28),
     # unwind1a (fa_host_stop_rewind): the cleanup rewind after a host stop of assist, 13 = stock
     "host_stop_rewind_mm": (5, 13, 0, 13),
+    # preloadmode1a: 0 no automatic preload, 1 stock (unwind1a), 2 coordinated with the host loads
+    "auto_preload_mode": (6, 1, 0, 2),
 }
 # keys a firmware only has with this capability
-RUNTIME_KEY_CAPS = {"host_stop_rewind_mm": "fa_host_stop_rewind"}
+RUNTIME_KEY_CAPS = {"host_stop_rewind_mm": "fa_host_stop_rewind",
+                    "auto_preload_mode": "fa_auto_preload_mode"}
+# preloadmode1a runtime_config preload_hold_reason
+PRELOAD_HOLD_REASONS = ("none", "automatic preload disabled", "slot loaded toward the toolhead",
+                        "after an unwind", "fault or link down")
 
 
 def runtime_keys(device_info):
@@ -404,6 +415,13 @@ class AssistDiagnostics:
                 if isinstance(r.get("idle_blockers"), int):
                     self.runtime["idle_blockers"] = r["idle_blockers"]
                     self.runtime["blocked_by"] = blocker_names(r["idle_blockers"])
+                for k in ("loaded_slot_mask", "preload_queue_raw"):
+                    if k in r:
+                        self.runtime[k] = r[k]
+                hold = r.get("preload_hold_reason")
+                if isinstance(hold, int):
+                    self.runtime["preload_hold"] = (PRELOAD_HOLD_REASONS[hold]
+                                                    if hold < len(PRELOAD_HOLD_REASONS) else f"reason {hold}")
             code = (response or {}).get("code")
             msg = (response or {}).get("msg", "no response")
             if item is not None:

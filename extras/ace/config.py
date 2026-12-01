@@ -261,6 +261,9 @@ def read_ace_config(config):
     # (the ACE keeps it in RAM only). -1 = leave the firmware value (stock 13)
     ace_config["runtime_host_stop_rewind_mm"] = config.getint(
         "runtime_host_stop_rewind_mm", -1, minval=-1, maxval=13)
+    # OpenACE preloadmode1a: automatic preload 0 off, 1 stock, 2 coordinated; -1 = leave it
+    ace_config["runtime_auto_preload_mode"] = config.getint(
+        "runtime_auto_preload_mode", -1, minval=-1, maxval=2)
     ace_config["timeout_multiplier"] = config.getint("timeout_multiplier", 2)
     ace_config["default_color_change_purge_length"] = config.getint("default_color_change_purge_length", "50")
     ace_config["default_color_change_purge_speed"] = config.getint("default_color_change_purge_speed", "400")
