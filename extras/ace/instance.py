@@ -39,6 +39,9 @@ from .intake_gated import STRATEGY_SENSOR_PUSH
 # After a stop_feed_assist the ACE's reported status is trusted only this
 # much later.
 FEED_ASSIST_STOP_SETTLE_S = 1.0
+# A retract stops on "slot empty" only once the slot has stayed empty this long
+# (the ACE reports a ~1 s empty blip mid-retract on the SV08).
+RETRACT_EMPTY_CONFIRM_S = 1.5
 
 
 class AceInstance:
@@ -1010,7 +1013,7 @@ class AceInstance:
             retract_start_time = time.time()
             # One stop per retract: "triggered" is the slot-empty stop,
             # "reason" the early_stop_callback's.
-            early_stop_state = {"triggered": False, "elapsed": None, "reason": None}
+            early_stop_state = {"triggered": False, "elapsed": None, "reason": None, "empty_since": None}
 
             if attempt > 1:
                 self.gcode.respond_info(
@@ -1028,7 +1031,15 @@ class AceInstance:
             def check_slot_empty():
                 if early_stop_state["triggered"] or early_stop_state["reason"]:
                     return
-                if self._is_slot_empty(slot):
+                # SV08: during a retract the ACE can report the slot empty for ~1 s and
+                # then ready again; only a lasting empty means the filament is out.
+                if not self._is_slot_empty(slot):
+                    early_stop_state["empty_since"] = None
+                    return
+                now = time.time()
+                if early_stop_state["empty_since"] is None:
+                    early_stop_state["empty_since"] = now
+                if now - early_stop_state["empty_since"] >= RETRACT_EMPTY_CONFIRM_S:
                     early_stop_state["triggered"] = True
                     self._last_retract_early_stopped = True
                     early_stop_state["elapsed"] = time.time() - retract_start_time
