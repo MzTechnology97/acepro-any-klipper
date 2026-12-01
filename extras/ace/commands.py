@@ -2746,8 +2746,9 @@ def cmd_ACE_DIAG(gcmd):
 
 def cmd_ACE_RUNTIME_CONFIG(gcmd):
     """OpenACE runtime settings (RAM only, reset with the ACE). No values: read.
-    [INSTANCE=0] [PRELOAD_MM=] [INSERTION_FILTER_MS=] [ASSIST_SEGMENT_MM=] [ASSIST_SPEED=] [RESET=1]"""
-    from .assist_diag import RUNTIME_KEYS
+    [INSTANCE=0] [PRELOAD_MM=] [INSERTION_FILTER_MS=] [ASSIST_SEGMENT_MM=] [ASSIST_SPEED=]
+    [HOST_STOP_REWIND_MM=] [RESET=1]"""
+    from .assist_diag import runtime_keys
     ace = ace_get_instance(gcmd)
     diag = getattr(ace, "_assist_diag", None)
     if diag is None:
@@ -2755,8 +2756,9 @@ def cmd_ACE_RUNTIME_CONFIG(gcmd):
         diag = ace._assist_diag = AssistDiagnostics(ace)
     if not diag.runtime_supported():
         raise gcmd.error(f"ACE[{ace.instance_num}]: this firmware has no runtime settings")
+    keys = runtime_keys(getattr(getattr(ace, "serial_mgr", None), "device_info", None))
     writes = []
-    for name, (_key, default, lo, hi) in RUNTIME_KEYS.items():
+    for name, (_key, default, lo, hi) in keys.items():
         if gcmd.get_int("RESET", 0):
             writes.append((name, default))
             continue
@@ -2772,7 +2774,7 @@ def cmd_ACE_RUNTIME_CONFIG(gcmd):
 
     def done(lines):
         values = diag.runtime or {}
-        shown = ", ".join(f"{n} {values.get(n)}" for n in RUNTIME_KEYS)
+        shown = ", ".join(f"{n} {values.get(n)}" for n in keys)
         gcmd.respond_info(f"ACE[{ace.instance_num}]: runtime settings: {shown}"
                           + "".join("\n  " + line for line in lines))
     diag.runtime_config(writes, done)
@@ -2843,7 +2845,7 @@ ACE_COMMANDS = [
     ("ACE_DIAG", cmd_ACE_DIAG, "Read the OpenACE feed assist diagnostics now [INSTANCE=]"),
     ("ACE_RUNTIME_CONFIG", cmd_ACE_RUNTIME_CONFIG,
      "OpenACE runtime settings: [INSTANCE=] [PRELOAD_MM=] [INSERTION_FILTER_MS=] [ASSIST_SEGMENT_MM=]"
-     " [ASSIST_SPEED=] [RESET=1], no values reads them"),
+     " [ASSIST_SPEED=] [HOST_STOP_REWIND_MM=] [RESET=1], no values reads them"),
     ("ACE_RESET_STATS", cmd_ACE_RESET_STATS, "Reset usage counters [WHAT=cuts|tool_changes|purge_mm]"),
     ("ACE_SET_ENDLESS_SPOOL_MODE", cmd_ACE_SET_ENDLESS_SPOOL_MODE,
      "Set endless spool match mode. MODE=exact|material|next"),

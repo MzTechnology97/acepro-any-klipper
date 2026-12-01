@@ -39,6 +39,10 @@ EVENT_NAMES = {
     31: "hall_decision_changed", 32: "assist_context_released",
     # critical1: slot input mask change, aux = previous mask | current mask << 4
     33: "input_presence_changed_sampled",
+    # unwind1a: explicit-unwind absence debounce (aux = slot) and host-stop cleanup rewind
+    34: "unwind_absence_deferred", 35: "unwind_presence_recovered", 36: "unwind_absence_confirmed",
+    37: "cleanup_rewind_selected",   # aux = applied nominal length 0..13
+    38: "cleanup_rewind_returned",
 }
 HALL_DECISIONS = ("not evaluated", "no demand", "demand")
 RESET_FLAGS = ((26, "external_pin"), (27, "power"), (28, "software"),
@@ -66,7 +70,18 @@ RUNTIME_KEYS = {
     "insertion_filter_ms": (2, 500, 500, 3000),
     "assist_segment_mm": (3, 17, 5, 17),
     "assist_speed": (4, 28, 10, 28),
+    # unwind1a (fa_host_stop_rewind): the cleanup rewind after a host stop of assist, 13 = stock
+    "host_stop_rewind_mm": (5, 13, 0, 13),
 }
+# keys a firmware only has with this capability
+RUNTIME_KEY_CAPS = {"host_stop_rewind_mm": "fa_host_stop_rewind"}
+
+
+def runtime_keys(device_info):
+    """The RUNTIME_KEYS entries this firmware accepts."""
+    info = device_info or {}
+    return {n: v for n, v in RUNTIME_KEYS.items()
+            if n not in RUNTIME_KEY_CAPS or info.get(RUNTIME_KEY_CAPS[n])}
 # runtime_config2: why the firmware refuses a write (idle_blockers bit mask)
 IDLE_BLOCKERS = (
     (1, "no memory for the settings"), (2, "USB not ready"), (4, "fault observed"),
@@ -384,7 +399,8 @@ class AssistDiagnostics:
         def reply(item, response):
             r = (response or {}).get("result")
             if isinstance(r, dict) and r.get("schema") == 1:
-                self.runtime = {k: r.get(k) for k in ("available", *RUNTIME_KEYS)}
+                self.runtime = {k: r.get(k) for k in ("available", *RUNTIME_KEYS)
+                                if k == "available" or k in r}
                 if isinstance(r.get("idle_blockers"), int):
                     self.runtime["idle_blockers"] = r["idle_blockers"]
                     self.runtime["blocked_by"] = blocker_names(r["idle_blockers"])

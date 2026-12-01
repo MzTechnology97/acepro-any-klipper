@@ -96,6 +96,15 @@ class TestInputLoss(unittest.TestCase):
         self.assertEqual(inst._record_stat.call_count, 1)
 
 
+class TestRuntimeKeys(unittest.TestCase):
+    def test_host_stop_rewind_only_with_unwind1a(self):
+        from ace.assist_diag import runtime_keys
+        self.assertNotIn("host_stop_rewind_mm", runtime_keys({"fa_runtime_config": 1}))
+        keys = runtime_keys({"fa_runtime_config": 1, "fa_host_stop_rewind": 1})
+        self.assertEqual(keys["host_stop_rewind_mm"], (5, 13, 0, 13))
+        self.assertIn("assist_speed", keys)
+
+
 class TestRuntimeConfig(unittest.TestCase):
     def test_writes_go_one_at_a_time(self):
         inst = Mock()
