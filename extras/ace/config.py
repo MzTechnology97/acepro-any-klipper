@@ -254,6 +254,9 @@ def read_ace_config(config):
     ace_config["toolhead_slow_loading_speed"] = config.getint("toolhead_slow_loading_speed", 5)
     ace_config["extruder_feeding_length"] = config.getint("extruder_feeding_length", 1)
     ace_config["extruder_feeding_speed"] = config.getint("extruder_feeding_speed", 5)
+    # SV08: mm the ACE keeps pushing alone after the extruder has gripped, to fill its buffer
+    ace_config["load_buffer_preload_length"] = config.getfloat(
+        "load_buffer_preload_length", 0., minval=0., maxval=100.)
     ace_config["timeout_multiplier"] = config.getint("timeout_multiplier", 2)
     ace_config["default_color_change_purge_length"] = config.getint("default_color_change_purge_length", "50")
     ace_config["default_color_change_purge_speed"] = config.getint("default_color_change_purge_speed", "400")

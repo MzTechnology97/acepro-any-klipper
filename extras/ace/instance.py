@@ -150,6 +150,7 @@ class AceInstance:
         self.incremental_feeding_speed = float(ace_config["incremental_feeding_speed"])
         self.extruder_feeding_length = float(ace_config["extruder_feeding_length"])
         self.extruder_feeding_speed = float(ace_config["extruder_feeding_speed"])
+        self.load_buffer_preload_length = float(ace_config.get("load_buffer_preload_length", 0.))
         self.toolhead_slow_loading_speed = float(ace_config["toolhead_slow_loading_speed"])
         self.heartbeat_interval = float(ace_config["heartbeat_interval"])
         self.max_dryer_temperature = float(ace_config["max_dryer_temperature"])
@@ -1327,6 +1328,16 @@ class AceInstance:
         self.manager.route_to_tool(self.tool_offset + local_slot)
 
         self._extruder_move(extruder_feeding_length, extruder_feeding_speed, wait_for_move_end=True)
+        if self.load_buffer_preload_length > 0:
+            # SV08: the extruder holds the filament now; the ACE keeps pushing alone so its
+            # buffer stores slack. A pull-back by the ACE right after the load (it re-parks the
+            # slot) then empties the buffer spring instead of tensioning the filament against
+            # the Orbiter's gears, which tripped its tangle switch. The ACE stops by itself once
+            # its buffer is full.
+            self.gcode.respond_info(
+                f"ACE[{self.instance_num}]: filling the ACE buffer "
+                f"({self.load_buffer_preload_length:g} mm, extruder holding)")
+            self.dwell(self.load_buffer_preload_length / extruder_feeding_speed)
         self._stop_feed(local_slot)
         self.wait_ready()
         self.gcode.respond_info(
