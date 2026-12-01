@@ -37,6 +37,8 @@ EVENT_NAMES = {
     30: "runtime_config_changed",   # fa_runtime_config (runtime_config1), aux = key 1..4
     # fa_hall_trace firmware (halltrace1): aux = decision (bits 0-1) | GPIO mask << 2
     31: "hall_decision_changed", 32: "assist_context_released",
+    # critical1: slot input mask change, aux = previous mask | current mask << 4
+    33: "input_presence_changed_sampled",
 }
 HALL_DECISIONS = ("not evaluated", "no demand", "demand")
 RESET_FLAGS = ((26, "external_pin"), (27, "power"), (28, "software"),
@@ -92,6 +94,9 @@ def _event(seq, tick, tag, count, left, saved, raw):
     if code == 31:
         ev["hall"] = {"decision": HALL_DECISIONS[aux & 3] if aux & 3 < 3 else aux & 3,
                       "gpio_mask": (aux >> 2) & 31}
+    elif code == 33:   # bit n = filament at slot n's input
+        ev["inputs"] = {"before": [(aux >> j) & 1 for j in range(4)],
+                        "after": [(aux >> (4 + j)) & 1 for j in range(4)]}
     return ev
 
 
@@ -122,7 +127,7 @@ def decode_page(reply):
         raise ValueError("invalid page reply")
     seq, cap, page, first, count = (r.get(k) for k in ("sequence", "capacity", "page", "first", "count"))
     if (any(type(x) is not int for x in (seq, cap, page, first, count))
-            or cap not in (4, 32) or not 0 <= page <= 3):
+            or cap not in ((0, 16) if r.get("critical") else (4, 32)) or not 0 <= page <= 3):
         raise ValueError("invalid page metadata")
     expected = max(0, min(PAGE_SIZE, min(seq, cap) - PAGE_SIZE * page))
     if count != expected or first != (seq - PAGE_SIZE * page - count + 1 if count else 0):
@@ -175,11 +180,14 @@ class AssistDiagnostics:
         self._last = -1e9
         self.last = {}        # latest capture, exported in the instance status
         self.runtime = None   # latest runtime_config reply (effective values)
+        self.critical = None  # fa_critical_events: the separate ring of stops/faults
 
     def status(self):
         out = dict(self.last)
         if getattr(self, "snapshot", None):
             out["snapshot"] = self.snapshot
+        if getattr(self, "critical", None) is not None:
+            out["critical_events"] = self.critical
         if self.runtime is not None:
             out["runtime_config"] = self.runtime
         return out
@@ -194,8 +202,9 @@ class AssistDiagnostics:
 
     def _request_page(self, tag, st, page):
         inst = self.instance
+        params = {"page": page, "critical": 1} if st.get("critical") else {"page": page}
         inst.send_request(
-            inst.protocol.build_debug_request("get_assist_events", {"page": page}),
+            inst.protocol.build_debug_request("get_assist_events", params),
             lambda response: self._on_page(tag, st, page, response))
 
     def _on_page(self, tag, st, page, reply):
@@ -232,6 +241,17 @@ class AssistDiagnostics:
 
     def _finish_pages(self, tag, st, partial=False):
         events = sorted(st["events"], key=lambda e: e["seq"])
+        if st.get("critical"):
+            # own sequence (not the ordinary one): correlate by tick
+            for ev in events:
+                logging.info(f"{tag}: critical event {ev}")
+            self.critical = [{k: ev[k] for k in ("seq", "tick", "event", "slot", "count") if k in ev}
+                             for ev in events]
+            names = ", ".join(f"{ev['event']}@{ev['tick']}" for ev in events[-6:]) or "none"
+            self.instance.gcode.respond_info(
+                f"{tag}: {len(events)} of {st.get('seq')} critical events"
+                f"{' - partial' if partial else ''}, latest: {names}")
+            return
         for ev in events:
             logging.info(f"{tag}: event {ev}")
         last = ", ".join(f"{ev['event']}@{ev['tick']}" for ev in events[-6:]) or "none"
@@ -259,7 +279,7 @@ class AssistDiagnostics:
         self.last = {
             "time": time.time(), "reason": st.get("reason", ""), "partial": partial,
             "sequence": st.get("seq"), "capacity": st.get("cap"),
-            "events": [{k: ev[k] for k in ("seq", "tick", "event", "slot", "count", "hall") if k in ev}
+            "events": [{k: ev[k] for k in ("seq", "tick", "event", "slot", "count", "hall", "inputs") if k in ev}
                        for ev in events[-STATUS_EVENTS:]],
             "link": link, "watchdog": st.get("watchdog"),
             "input_presence": presence, "last_input_loss": loss,
@@ -267,6 +287,10 @@ class AssistDiagnostics:
         self.instance.gcode.respond_info(
             f"{tag}: {len(events)} of {st.get('seq')} assist events (capacity {st.get('cap')})"
             f"{' - partial' if partial else ''}, latest: {last}{link_txt}")
+        info = getattr(getattr(self.instance, "serial_mgr", None), "device_info", None) or {}
+        if info.get("fa_critical_events"):
+            # critical1: stops, faults and recovery in a ring selector moves cannot evict
+            self._request_page(tag, {"events": [], "reason": st.get("reason"), "critical": True}, 0)
 
     def capture(self, reason):
         """Ask the ACE for its event history and snapshot (non-blocking)."""

@@ -193,6 +193,41 @@ class TestHallTrace(unittest.TestCase):
         self.assertEqual(ev["hall"], {"decision": "no demand", "gpio_mask": 2})
 
 
+class TestCritical(unittest.TestCase):
+    """critical1: separate 16-entry ring read after the ordinary pages."""
+
+    def test_event33(self):
+        rec = "00000000" + "21ff0064" + "00" * 16     # code 33, aux 0x64: input mask 4 -> 6 (slot 2 back)
+        ev = decode_page({"code": 0, "result": dict(TestWatchdog.RESULT, records=rec)})[3][0]
+        self.assertEqual(ev["event"], "input_presence_changed_sampled")
+        self.assertEqual(ev["inputs"], {"before": [0, 0, 1, 0], "after": [0, 1, 1, 0]})
+
+    def test_capacity_rules(self):
+        crit = dict(page_reply(2, 16, 0, [REC_EMPTY, REC_STOP]), critical=True)
+        crit["result"]["critical"] = True
+        self.assertEqual(decode_page(crit)[1], 16)
+        with self.assertRaises(ValueError):
+            decode_page(page_reply(2, 16, 0, [REC_EMPTY, REC_STOP]))   # 16 only on the critical ring
+
+    def test_capture_reads_critical_after_ordinary(self):
+        inst = Mock()
+        inst.instance_num = 0
+        inst.serial_mgr.device_info = {"fa_events": 1, "fa_events_pages": 1, "fa_critical_events": 1}
+        inst.reactor.monotonic = Mock(return_value=100.0)
+        sent = []
+        inst.send_request = lambda request, callback: sent.append(callback)
+        diag = AssistDiagnostics(inst)
+        diag.capture("manual")
+        sent[0](response=page_reply(2, 32, 0, [REC_EMPTY, REC_STOP]))
+        self.assertEqual(inst.protocol.build_debug_request.call_args[0],
+                         ("get_assist_events", {"page": 0, "critical": 1}))
+        crit = page_reply(1, 16, 0, [REC_STOP])
+        crit["result"]["critical"] = True
+        sent[1](response=crit)
+        self.assertEqual([e["event"] for e in diag.status()["critical_events"]], ["host_stop_request"])
+        self.assertIn("1 of 1 critical events", inst.gcode.respond_info.call_args[0][0])
+
+
 class TestCapture(unittest.TestCase):
     def make(self, info):
         inst = Mock()
