@@ -1160,6 +1160,12 @@ class AceInstance:
                 self.gcode.respond_info(
                     f"ACE[{self.instance_num}]: Verifying ACE is ready for retry {attempt + 1}..."
                 )
+                # SV08: after the tip forming park retract the ACE re-parks the slot and
+                # stays busy ~20 s, longer than the retry budget; retry once it is ready.
+                try:
+                    self.wait_ready(timeout_s=30.0)
+                except TimeoutError:
+                    pass  # the next attempt reports the refusal
             else:
                 total_wait = max_retries * retry_delay_s
                 raise ValueError(
