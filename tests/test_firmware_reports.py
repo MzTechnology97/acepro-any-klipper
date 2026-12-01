@@ -105,6 +105,30 @@ class TestRuntimeKeys(unittest.TestCase):
         self.assertIn("assist_speed", keys)
 
 
+class TestApplyAtConnect(unittest.TestCase):
+    """unwind1a host_stop_rewind_mm lives in the ACE's RAM: the driver writes it again."""
+
+    def inst(self, value, info):
+        inst = AceInstance.__new__(AceInstance)
+        inst.instance_num = 0
+        inst.gcode = Mock()
+        inst.runtime_host_stop_rewind_mm = value
+        inst.serial_mgr = Mock(device_info=info)
+        inst._assist_diag = Mock()
+        return inst
+
+    def test_written_when_configured(self):
+        inst = self.inst(3, {"fa_host_stop_rewind": 1})
+        self.assertTrue(inst.apply_runtime_settings())
+        self.assertEqual(inst._assist_diag.runtime_config.call_args[0][0], [("host_stop_rewind_mm", 3)])
+
+    def test_left_alone(self):
+        for value, info in ((-1, {"fa_host_stop_rewind": 1}), (3, {"fa_runtime_config": 1})):
+            inst = self.inst(value, info)
+            self.assertFalse(inst.apply_runtime_settings())
+            inst._assist_diag.runtime_config.assert_not_called()
+
+
 class TestRuntimeConfig(unittest.TestCase):
     def test_writes_go_one_at_a_time(self):
         inst = Mock()

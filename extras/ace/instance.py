@@ -151,6 +151,7 @@ class AceInstance:
         self.extruder_feeding_length = float(ace_config["extruder_feeding_length"])
         self.extruder_feeding_speed = float(ace_config["extruder_feeding_speed"])
         self.load_buffer_preload_length = float(ace_config.get("load_buffer_preload_length", 0.))
+        self.runtime_host_stop_rewind_mm = int(ace_config.get("runtime_host_stop_rewind_mm", -1))
         self.toolhead_slow_loading_speed = float(ace_config["toolhead_slow_loading_speed"])
         self.heartbeat_interval = float(ace_config["heartbeat_interval"])
         self.max_dryer_temperature = float(ace_config["max_dryer_temperature"])
@@ -334,6 +335,28 @@ class AceInstance:
             return diag.capture(reason)
         except Exception as e:
             logging.warning(f"ACE[{self.instance_num}]: diagnostics capture error: {e}")
+            return False
+
+    def apply_runtime_settings(self):
+        """SV08: write the configured OpenACE RAM-only settings again, since the ACE
+        forgets them on every reset (unwind1a host_stop_rewind_mm). Never raises; a
+        refusal (busy, e.g. assist restored mid-print) leaves the stock value."""
+        try:
+            value = getattr(self, "runtime_host_stop_rewind_mm", -1)
+            info = getattr(self.serial_mgr, "device_info", None) or {}
+            if value < 0 or not info.get("fa_host_stop_rewind"):
+                return False
+            diag = getattr(self, "_assist_diag", None)
+            if diag is None:
+                from .assist_diag import AssistDiagnostics
+                diag = self._assist_diag = AssistDiagnostics(self)
+            diag.runtime_config(
+                [("host_stop_rewind_mm", value)],
+                lambda lines: self.gcode.respond_info(
+                    f"ACE[{self.instance_num}]: runtime setting from the config: " + "; ".join(lines)))
+            return True
+        except Exception as e:
+            logging.warning(f"ACE[{self.instance_num}]: runtime settings not applied: {e}")
             return False
 
     def _record_stat(self, name, amount=1):
@@ -3033,7 +3056,7 @@ class AceInstance:
         # SV08: the event history survives a USB drop but not an ACE reset -
         # read it once get_info has told what the firmware supports
         self.reactor.register_callback(
-            lambda eventtime: self.capture_diagnostics("reconnected"),
+            lambda eventtime: (self.apply_runtime_settings(), self.capture_diagnostics("reconnected")),
             self.reactor.monotonic() + 5.0)
 
     def _feed_assist_start_accepted(self, response):
