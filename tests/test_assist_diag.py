@@ -122,7 +122,7 @@ class TestWatchdog(unittest.TestCase):
               "assist_watchdog": {"timeout_ms": 30000, "tracked_slot": None, "latched": False,
                                   "heartbeat_age_ms": 0}}
 
-    def summary(self, watchdog):
+    def summary(self, watchdog, **extra):
         inst = Mock()
         inst.instance_num = 0
         inst.serial_mgr.device_info = {"fa_events": 1, "fa_events_pages": 1}
@@ -130,7 +130,7 @@ class TestWatchdog(unittest.TestCase):
         sent = []
         inst.send_request = lambda request, callback: sent.append(callback)
         AssistDiagnostics(inst).capture("pause")
-        sent[0](response={"code": 0, "result": dict(self.RESULT, assist_watchdog=watchdog)})
+        sent[0](response={"code": 0, "result": dict(self.RESULT, assist_watchdog=watchdog, **extra)})
         return inst.gcode.respond_info.call_args[0][0]
 
     def test_idle_watchdog_is_quiet(self):
@@ -138,7 +138,15 @@ class TestWatchdog(unittest.TestCase):
 
     def test_latched_watchdog_is_reported(self):
         wd = {"timeout_ms": 30000, "tracked_slot": 1, "latched": True, "heartbeat_age_ms": 30001}
-        self.assertIn("watchdog STOPPED assist on slot 1", self.summary(wd))
+        self.assertIn("watchdog STOPPED assist on T1", self.summary(wd))
+
+    def test_input_loss(self):
+        # inputloss1 page 0 recorded on the SV08: no loss yet -> nothing in the summary
+        self.assertNotIn("input loss", self.summary(
+            self.RESULT["assist_watchdog"], input_presence=[0, 1, 1, 0], last_input_loss=None))
+        self.assertIn("last input loss T2 at tick 4200", self.summary(
+            self.RESULT["assist_watchdog"], input_presence=[0, 1, 0, 0],
+            last_input_loss={"slot": 2, "tick": 4200}))
 
     def test_event_names(self):
         rec = "00000000" + "1c010000" + "00" * 16     # tick 0, code 28 on slot 1

@@ -170,9 +170,13 @@ class AssistDiagnostics:
                 st["link"] = decode_link((reply.get("result") or {}).get("link"))
             except Exception as e:
                 logging.info(f"{tag}: link diagnostics unreadable ({e})")
-            wd = (reply.get("result") or {}).get("assist_watchdog")
-            if isinstance(wd, dict):
-                st["watchdog"] = wd
+            r0 = reply.get("result") or {}
+            if isinstance(r0.get("assist_watchdog"), dict):
+                st["watchdog"] = r0["assist_watchdog"]
+            # fa_input_loss firmware: filtered slot inputs now, and the last loss confirmed
+            # during assist (history, not a current empty flag)
+            if "input_presence" in r0:
+                st["input"] = (r0.get("input_presence"), r0.get("last_input_loss"))
         elif (seq, cap) != (st["seq"], st["cap"]):
             # new events arrived between pages: do not merge inconsistent ranges
             logging.info(f"{tag}: events changed while reading (sequence {st['seq']} -> {seq})")
@@ -198,8 +202,13 @@ class AssistDiagnostics:
         if wd:
             logging.info(f"{tag}: assist watchdog {wd}")
             if wd.get("latched"):
-                link_txt += (f"; watchdog STOPPED assist on slot {wd.get('tracked_slot')}"
+                link_txt += (f"; watchdog STOPPED assist on T{wd.get('tracked_slot')}"
                              f" (no host status for {wd.get('timeout_ms')} ms)")
+        if st.get("input"):
+            presence, loss = st["input"]
+            logging.info(f"{tag}: input presence {presence}, last input loss {loss}")
+            if isinstance(loss, dict):
+                link_txt += f"; last input loss T{loss.get('slot')} at tick {loss.get('tick')}"
         if link:
             logging.info(f"{tag}: link {link}")
             link_txt += (f"; frames ok {link['crc_valid']}, bad CRC {link['crc_invalid']},"
