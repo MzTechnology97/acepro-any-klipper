@@ -32,16 +32,19 @@ def names(calls):
 
 
 class TestBufferPreload(unittest.TestCase):
-    def test_ace_pushes_alone_after_the_extruder_move(self):
+    def test_ace_pushes_alone_before_the_extruder_takes_over(self):
+        # live 2026-12-01: the tangle switch tripped 3 s into the 80 mm extruder move
         calls = load(20.0)
         n = names(calls)
         i = n.index("_extruder_move")
-        self.assertEqual(n[i + 1:i + 3], ["dwell", "_stop_feed"])
-        self.assertEqual(calls[i + 1][1], (2.0,))                # 20 mm at 10 mm/s
+        self.assertEqual(n[i - 1], "dwell")
+        self.assertEqual(calls[i - 1][1], (2.0,))                # 20 mm at 10 mm/s
+        self.assertEqual(n[i + 1], "_stop_feed")
 
     def test_off_by_default(self):
-        n = names(load(0.0))
-        self.assertEqual(n[n.index("_extruder_move") + 1], "_stop_feed")
+        calls = load(0.0)
+        i = names(calls).index("_extruder_move")
+        self.assertEqual(calls[i - 1][1], (), "only the speed-change pause (delay=0.2) before the move")
 
 
 if __name__ == "__main__":

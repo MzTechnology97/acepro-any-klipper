@@ -1327,17 +1327,17 @@ class AceInstance:
         # a selector takes a moment, and the ACE keeps pushing meanwhile.
         self.manager.route_to_tool(self.tool_offset + local_slot)
 
-        self._extruder_move(extruder_feeding_length, extruder_feeding_speed, wait_for_move_end=True)
         if self.load_buffer_preload_length > 0:
-            # SV08: the extruder holds the filament now; the ACE keeps pushing alone so its
-            # buffer stores slack. A pull-back by the ACE right after the load (it re-parks the
-            # slot) then empties the buffer spring instead of tensioning the filament against
-            # the Orbiter's gears, which tripped its tangle switch. The ACE stops by itself once
-            # its buffer is full.
+            # SV08: the tip is at the Orbiter's gears, which do not turn yet; the ACE pushes on
+            # alone so its buffer stores slack before the extruder takes over. If the ACE then
+            # lags the extruder (seen 3 s into the 80 mm move), the buffer spring gives instead
+            # of the filament tensioning against the Orbiter and tripping its tangle switch.
+            # The ACE stops by itself once its buffer is full.
             self.gcode.respond_info(
                 f"ACE[{self.instance_num}]: filling the ACE buffer "
                 f"({self.load_buffer_preload_length:g} mm, extruder holding)")
             self.dwell(self.load_buffer_preload_length / extruder_feeding_speed)
+        self._extruder_move(extruder_feeding_length, extruder_feeding_speed, wait_for_move_end=True)
         self._stop_feed(local_slot)
         self.wait_ready()
         self.gcode.respond_info(
