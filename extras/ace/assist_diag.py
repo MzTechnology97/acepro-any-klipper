@@ -26,6 +26,11 @@ EVENT_NAMES = {
     14: "usb_state_changed", 15: "communication_state_changed",
     16: "selector_position_changed", 17: "preload_pending_during_assist",
     18: "preload_selector_request", 19: "manual_rfid_state_request", 20: "nfc_read_request",
+    # fa_persist firmware (persist2b): guarded auto-rearm and 2 s presence loss
+    21: "persistent_internal_begin", 22: "persistent_internal_complete",
+    23: "persistent_rearm_requested", 24: "persistent_intent_revoked",
+    25: "persistent_lease_stop", 26: "persistent_internal_abort",
+    27: "assist_presence_absent_2000ms",
 }
 RESET_FLAGS = ((26, "external_pin"), (27, "power"), (28, "software"),
                (29, "free_watchdog"), (30, "window_watchdog"), (31, "low_power"))
