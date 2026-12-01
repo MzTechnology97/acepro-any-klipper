@@ -339,29 +339,56 @@ class AceInstance:
             logging.warning(f"ACE[{self.instance_num}]: diagnostics capture error: {e}")
             return False
 
-    def apply_runtime_settings(self):
+    RUNTIME_RETRY_S = 10.0
+    RUNTIME_RETRIES = 5
+
+    def apply_runtime_settings(self, attempt=0):
         """SV08: write the configured OpenACE RAM-only settings again, since the ACE
         forgets them on every reset (preload_mm, unwind1a host_stop_rewind_mm,
-        preloadmode1a auto_preload_mode). Never raises; a refusal (busy, e.g. assist restored
-        mid-print) leaves the firmware value."""
+        preloadmode1a auto_preload_mode). Never raises; a refusal (busy, e.g. assist
+        restored mid-print) leaves the firmware value.
+        Automatic preload on (mode 1/2) with a configured preload_mm: it is switched
+        off first and back on only once the ACE has taken preload_mm, which it refuses
+        while an insertion is pending (2026-12-01: mode 2 got in, 350 mm did not, and
+        a new spool would have been pushed the stock 650 mm, past the splitter)."""
         try:
             from .assist_diag import runtime_keys
             keys = runtime_keys(getattr(self.serial_mgr, "device_info", None))
+            mode = getattr(self, "runtime_auto_preload_mode", -1) if "auto_preload_mode" in keys else -1
+            preload = getattr(self, "runtime_preload_mm", -1) if "preload_mm" in keys else -1
             writes = [(name, value) for name, value in (
-                ("preload_mm", getattr(self, "runtime_preload_mm", -1)),
-                ("host_stop_rewind_mm", getattr(self, "runtime_host_stop_rewind_mm", -1)),
-                ("auto_preload_mode", getattr(self, "runtime_auto_preload_mode", -1)))
+                ("preload_mm", preload),
+                ("host_stop_rewind_mm", getattr(self, "runtime_host_stop_rewind_mm", -1)))
                 if value >= 0 and name in keys]
+            gated = mode > 0 and preload >= 0
+            if gated:
+                writes.insert(0, ("auto_preload_mode", 0))
+            elif mode >= 0:
+                writes.append(("auto_preload_mode", mode))
             if not writes:
                 return False
             diag = getattr(self, "_assist_diag", None)
             if diag is None:
                 from .assist_diag import AssistDiagnostics
                 diag = self._assist_diag = AssistDiagnostics(self)
-            diag.runtime_config(
-                writes,
-                lambda lines: self.gcode.respond_info(
-                    f"ACE[{self.instance_num}]: runtime setting from the config: " + "; ".join(lines)))
+
+            def report(lines):
+                self.gcode.respond_info(
+                    f"ACE[{self.instance_num}]: runtime setting from the config: " + "; ".join(lines))
+
+            def then_enable(lines):
+                if f"preload_mm={preload}: ok" in lines:
+                    diag.runtime_config([("auto_preload_mode", mode)], lambda more: report(lines + more))
+                    return
+                retry = attempt < self.RUNTIME_RETRIES
+                report(lines + ["automatic preload left off until preload_mm is accepted"
+                                + (f", retrying in {self.RUNTIME_RETRY_S:.0f} s" if retry else "")])
+                if retry:
+                    self.reactor.register_callback(
+                        lambda e: self.apply_runtime_settings(attempt + 1),
+                        self.reactor.monotonic() + self.RUNTIME_RETRY_S)
+
+            diag.runtime_config(writes, then_enable if gated else report)
             return True
         except Exception as e:
             logging.warning(f"ACE[{self.instance_num}]: runtime settings not applied: {e}")

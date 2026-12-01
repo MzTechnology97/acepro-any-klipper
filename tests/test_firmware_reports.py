@@ -136,11 +136,32 @@ class TestApplyAtConnect(unittest.TestCase):
         inst.apply_runtime_settings()
         self.assertEqual(inst._assist_diag.runtime_config.call_args[0][0], [("host_stop_rewind_mm", 3)])
 
-    def test_preload_length_with_coordinated_mode(self):
+    def test_preload_mode_on_only_after_the_length(self):
         inst = self.inst(3, {"fa_host_stop_rewind": 1, "fa_auto_preload_mode": 1}, preload=2, preload_mm=350)
+        inst.reactor = Mock()
+        inst.reactor.monotonic.return_value = 0.0
+        sent = []
+        inst._assist_diag.runtime_config = lambda writes, done: sent.append((writes, done))
+        inst.apply_runtime_settings()
+        self.assertEqual(sent[0][0], [("auto_preload_mode", 0), ("preload_mm", 350), ("host_stop_rewind_mm", 3)])
+        # insertion pending: the length is refused, preload stays off and a retry is scheduled
+        sent[0][1](["auto_preload_mode=0: ok", "preload_mm=350: busy (insertion pending)",
+                    "host_stop_rewind_mm=3: busy (insertion pending)"])
+        self.assertEqual(len(sent), 1)
+        inst.reactor.register_callback.assert_called_once()
+        self.assertIn("left off", inst.gcode.respond_info.call_args[0][0])
+        # the retry gets the length through, then mode 2
+        inst.reactor.register_callback.call_args[0][0](0.0)
+        sent[1][1](["auto_preload_mode=0: ok", "preload_mm=350: ok", "host_stop_rewind_mm=3: ok"])
+        self.assertEqual(sent[2][0], [("auto_preload_mode", 2)])
+        sent[2][1](["auto_preload_mode=2: ok"])
+        self.assertIn("auto_preload_mode=2: ok", inst.gcode.respond_info.call_args[0][0])
+
+    def test_mode_0_needs_no_gate(self):
+        inst = self.inst(3, {"fa_host_stop_rewind": 1, "fa_auto_preload_mode": 1}, preload=0, preload_mm=350)
         inst.apply_runtime_settings()
         self.assertEqual(inst._assist_diag.runtime_config.call_args[0][0],
-                         [("preload_mm", 350), ("host_stop_rewind_mm", 3), ("auto_preload_mode", 2)])
+                         [("preload_mm", 350), ("host_stop_rewind_mm", 3), ("auto_preload_mode", 0)])
 
     def test_left_alone(self):
         for value, info in ((-1, {"fa_host_stop_rewind": 1}), (3, {"fa_runtime_config": 1})):
