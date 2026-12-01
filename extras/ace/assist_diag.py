@@ -33,6 +33,7 @@ EVENT_NAMES = {
     27: "assist_presence_absent_2000ms",
     # fa_assist_watchdog_ms firmware (watchdog1): no host get_status for 30 s while assisting
     28: "assist_host_silence_latched", 29: "assist_watchdog_stop_requested",
+    30: "runtime_config_changed",   # fa_runtime_config (runtime_config1), aux = key 1..4
 }
 RESET_FLAGS = ((26, "external_pin"), (27, "power"), (28, "software"),
                (29, "free_watchdog"), (30, "window_watchdog"), (31, "low_power"))
