@@ -849,6 +849,33 @@ class AceInstance:
                 return False
             self.dwell(0.2)
 
+    def _await_filament_released(self, slot_index, timeout_s=10.0):
+        """SV08: wait until the ACE has finished the feed assist stop (rewind, selector
+        back to free) on two fresh status reports, so the extruder moves the filament
+        without the ACE gripping it (tip forming). The stop wait trusts the cached
+        'ready' the ACE reports before it starts its rewind."""
+        end = self.reactor.monotonic() + timeout_s
+        last, good = self._info, 0  # the cached reply may predate the stop
+        while True:
+            info = self._info
+            if info is not last:  # every status reply replaces _info
+                last = info
+                slots = info.get("slots") or []
+                slot_status = slots[slot_index].get("status") if slot_index < len(slots) else None
+                fa = info.get("feed_assist")
+                fa_off = not isinstance(fa, dict) or fa.get("phase") in (None, "off")
+                free = (info.get("status") == "ready" and fa_off
+                        and slot_status not in ("shifting", "unwinding", "feeding"))
+                good = good + 1 if free else 0
+                if good >= 2:
+                    return True
+            if self.reactor.monotonic() >= end:
+                self.gcode.respond_info(
+                    f"ACE[{self.instance_num}]: slot {slot_index} not confirmed released after "
+                    f"{timeout_s:.0f}s, going on")
+                return False
+            self.reactor.pause(self.reactor.monotonic() + 0.1)
+
     def _disable_feed_assist(self, slot_index):
         """Disable feed assist and wait until the ACE has stopped."""
         if self._send_feed_assist_stop(slot_index):

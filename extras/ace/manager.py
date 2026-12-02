@@ -1728,6 +1728,9 @@ class AceManager:
                         self.gcode.respond_info(
                             f"ACE: Disabling feed assist on slot {fa_slot} before tip forming")
                         fa_inst._disable_feed_assist(fa_slot)
+                    # 2026-12-02: the tip forming started while the ACE still rewound
+                    # after the stop, gripping the filament (Orbiter tangle switch).
+                    fa_inst._await_filament_released(fa_slot)
             self.gcode.respond_info("ACE: Preparing toolhead")
             self.prepare_toolhead_for_filament_retraction(tool_index=tool_for_temp)
 
