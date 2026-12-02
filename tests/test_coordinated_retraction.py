@@ -7,7 +7,7 @@ from ace import manager as manager_mod
 from ace.manager import AceManager
 
 
-def run(retract):
+def run(retract, ace_follows=True):
     log = []
     mgr = AceManager.__new__(AceManager)
     mgr.gcode = Mock()
@@ -23,7 +23,7 @@ def run(retract):
     mgr.instances = [ace]
     with patch.object(manager_mod, "get_instance_from_tool", return_value=0), \
             patch.object(manager_mod, "get_local_slot", return_value=1):
-        mgr.execute_coordinated_retraction(60.0, 10.0, 600.0, 1)
+        mgr.execute_coordinated_retraction(60.0, 10.0, 600.0, 1, ace_follows=ace_follows)
     return log
 
 
@@ -41,6 +41,14 @@ class TestTogether(unittest.TestCase):
     def test_extruder_still_retracts_when_ace_has_nothing_to_pull(self):
         log = run(lambda log, started: log.append("ace skipped (slot empty)"))
         self.assertEqual(log.count("G1 E-60.0 F600.0"), 1)
+
+
+    def test_orbiter_first_leaves_the_ace_still(self):
+        """2026-12-02: the tangle switch kept tripping; the Orbiter retracts alone."""
+        log = run(lambda log, started: log.append("ace pulled"), ace_follows=False)
+        self.assertNotIn("ace pulled", log)
+        self.assertEqual(log.count("G1 E-60.0 F600.0"), 1)
+        self.assertLess(log.index("G1 E-60.0 F600.0"), log.index("wait moves"))
 
 
 class TestSplitterAlreadyClear(unittest.TestCase):

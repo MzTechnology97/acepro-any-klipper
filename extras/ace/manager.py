@@ -48,7 +48,7 @@ from .spool_handoff import SpoolHandoff
 
 # SV08: driver behaviours switched from Mainsail, saved in this variable (ACE_SET_LOGIC)
 LOGIC_VAR = "ace_logic"
-LOGIC_SWITCHES = ("spool_handoff", "stall_pause", "prefer_loaded", "auto_unload")
+LOGIC_SWITCHES = ("spool_handoff", "stall_pause", "prefer_loaded", "auto_unload", "orbiter_first")
 from .idle_assist import IdleFeedAssist
 from .moonraker_lane_sync import MoonrakerLaneSyncAdapter
 from .tool_map import ToolMap
@@ -1363,9 +1363,12 @@ class AceManager:
         self.gcode.run_script_from_command(f"M109 S{heat_temp:.0f}")
         return prev_target
 
-    def execute_coordinated_retraction(self, retract_length, retract_speed, retract_speed_mmmin, current_tool):
+    def execute_coordinated_retraction(self, retract_length, retract_speed, retract_speed_mmmin, current_tool,
+                                       ace_follows=True):
         """
         Perform coordinated retraction of ACE and extruder.
+        ace_follows=False (SV08 orbiter_first): the extruder retracts alone, the ACE
+        (feed assist off, filament free) stays still and pulls only afterwards.
 
         Waits for ACE motion to fully complete before returning, ensuring
         sensor readings are accurate after retraction.
@@ -1381,10 +1384,16 @@ class AceManager:
             ace_inst = self.instances[instance_num]
             local_slot = get_local_slot(current_tool, instance_num)
 
-            self.gcode.respond_info(
-                f"ACE: Synchronized retraction: extruder + ACE[{instance_num}] slot {local_slot}, "
-                f"{retract_length:.2f}mm at {retract_speed:.2f}mm/s"
-            )
+            if ace_follows:
+                self.gcode.respond_info(
+                    f"ACE: Synchronized retraction: extruder + ACE[{instance_num}] slot {local_slot}, "
+                    f"{retract_length:.2f}mm at {retract_speed:.2f}mm/s"
+                )
+            else:
+                self.gcode.respond_info(
+                    f"ACE: Extruder retraction {retract_length:.2f}mm, ACE[{instance_num}] slot "
+                    f"{local_slot} still until the extruder is done (orbiter_first)"
+                )
 
             # Disable feed assist BEFORE retraction — feed assist pushes
             # filament forward, which fights the retraction and can cause jams.
@@ -1406,9 +1415,10 @@ class AceManager:
                 extruder_started.append(True)
                 self._start_queued_toolhead_moves()
 
-            ace_inst._retract(local_slot, length=retract_length, speed=retract_speed,
-                              on_retract_started=start_extruder)
-            if not extruder_started:  # the ACE had nothing to pull (slot empty)
+            if ace_follows:
+                ace_inst._retract(local_slot, length=retract_length, speed=retract_speed,
+                                  on_retract_started=start_extruder)
+            if not extruder_started:  # orbiter_first, or the ACE had nothing to pull (slot empty)
                 start_extruder()
 
             ace_inst.wait_ready()
@@ -1874,8 +1884,11 @@ class AceManager:
                     # same speed for the whole extruder retract (upstream: ACE 0.25 s in at ~5x the
                     # speed, tugging against the gears; first SV08 patch: ACE idle, holding the
                     # filament and braking the extruder). The ACE then pulls the rest below.
+                    # orbiter_first: the Orbiter pulls the filament out of its gears alone,
+                    # the ACE pulls only below (2026-12-02: the tangle switch kept tripping).
                     self.execute_coordinated_retraction(
-                        abs(retract_length), retract_speed, retract_speed * 60, tool_index)
+                        abs(retract_length), retract_speed, retract_speed * 60, tool_index,
+                        ace_follows=not self.logic("orbiter_first"))
                     self._wait_toolhead_move_finished()
 
                     # Start ACE retraction — use the RDM early stop only when the
