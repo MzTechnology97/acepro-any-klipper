@@ -221,6 +221,40 @@ class AssistDiagnostics:
         self.runtime = None   # latest runtime_config reply (effective values)
         self.critical = None  # fa_critical_events: the separate ring of stops/faults
 
+    def _store_snapshot(self, snap, reply):
+        """Keep the decoded snapshot for the status object; returns the raw result."""
+        self.snapshot = {k: snap[k] for k in ("uptime_ms", "op", "selector", "motor_error", "slot_states",
+                                              "hall1", "hall2", "presence") if k in snap}
+        self.snapshot["time"] = time.time()
+        result = reply.get("result") or {}
+        # fa_hall_trace firmware: last sample of the buffer sensors while assist is armed
+        # (mask bits 0-3 = slot Hall1, bit 4 = shared Hall2), null when assist is off
+        for key in ("hall_trace", "assist_stop_complete"):
+            if key in result:
+                self.snapshot[key] = result[key]
+        return result
+
+    def live_snapshot(self):
+        """Read the snapshot for Mainsail's live view: no log, no console, one
+        request in flight at most. False when the firmware has no snapshot."""
+        if not self._caps()[1]:
+            return False
+        now = time.monotonic()
+        # a request lost with a disconnect never calls back: give up on it after 10 s
+        if now - getattr(self, "_live_sent", -1e9) < 10.0:
+            return True
+        self._live_sent = now
+
+        def on_reply(response):
+            self._live_sent = -1e9
+            try:
+                self._store_snapshot(decode_snapshot(response), response)
+            except Exception:
+                pass   # an odd reply: the next one will do
+        self.instance.send_request(
+            self.instance.protocol.build_debug_request("get_assist_diagnostics", {}), on_reply)
+        return True
+
     def status(self):
         out = dict(self.last)
         if getattr(self, "snapshot", None):
@@ -383,14 +417,7 @@ class AssistDiagnostics:
             return
         logging.info(f"{tag}: raw snapshot {reply.get('result', {}).get('snapshot')}")
         logging.info(f"{tag}: snapshot {snap}")
-        self.snapshot = {k: snap[k] for k in ("uptime_ms", "op", "selector", "motor_error", "slot_states",
-                                              "hall1", "hall2")}
-        result = reply.get("result") or {}
-        # fa_hall_trace firmware: last sample of the buffer sensors while assist is armed
-        # (mask bits 0-3 = slot Hall1, bit 4 = shared Hall2), null when assist is off
-        for key in ("hall_trace", "assist_stop_complete"):
-            if key in result:
-                self.snapshot[key] = result[key]
+        result = self._store_snapshot(snap, reply)
         trace = result.get("hall_trace")
         if isinstance(trace, dict):
             decision = trace.get("decision")

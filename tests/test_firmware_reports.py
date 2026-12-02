@@ -1,6 +1,6 @@
 """SV08: reactions to what OpenACE firmware reports (assist phase, input loss, runtime settings)."""
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from ace.assist_diag import AssistDiagnostics
 from ace.instance import AceInstance
@@ -278,3 +278,46 @@ class TestRuntimeConfig(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSavedRuntimeSettings(unittest.TestCase):
+    """Settings saved from Mainsail win over the config and survive restarts."""
+
+    def inst(self, saved):
+        inst = AceInstance.__new__(AceInstance)
+        inst.instance_num = 0
+        inst.gcode = Mock()
+        inst.runtime_host_stop_rewind_mm = 3
+        inst.runtime_auto_preload_mode = 2
+        inst.runtime_preload_mm = -1
+        inst.runtime_input_loss_rewind_mm = 0
+        store = {"ace_runtime_overrides": saved}
+        manager = Mock()
+        manager.state.get = lambda k, d=None: store.get(k, d)
+        manager.state.set_and_save = lambda k, v: store.__setitem__(k, v)
+        patcher = patch.dict("ace.instance.INSTANCE_MANAGERS", {0: manager})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        inst.serial_mgr = Mock(device_info={"fa_runtime_config": 1, "fa_host_stop_rewind": 1,
+                                            "fa_auto_preload_mode": 1, "fa_input_loss_rewind": 1,
+                                            "fa_preload_insert_only": 1})
+        inst._assist_diag = Mock()
+        return inst, store
+
+    def test_saved_values_win_and_add_keys_without_config(self):
+        inst, _ = self.inst({"0": {"assist_speed": 20, "auto_preload_mode": 3}})
+        self.assertEqual(inst.runtime_setting("assist_speed"), 20)
+        self.assertEqual(inst.runtime_setting("auto_preload_mode"), 3)
+        self.assertEqual(inst.runtime_setting("host_stop_rewind_mm"), 3)   # from the config
+        self.assertEqual(inst.runtime_setting("assist_segment_mm"), -1)    # neither: left alone
+        inst.apply_runtime_settings()
+        self.assertEqual(inst._assist_diag.runtime_config.call_args[0][0],
+                         [("assist_speed", 20), ("host_stop_rewind_mm", 3),
+                          ("input_loss_rewind_mm", 0), ("auto_preload_mode", 3)])
+
+    def test_save_and_drop(self):
+        inst, store = self.inst({})
+        inst.save_runtime_overrides({"assist_speed": 18})
+        self.assertEqual(store["ace_runtime_overrides"], {"0": {"assist_speed": 18}})
+        inst.save_runtime_overrides({"assist_speed": None})
+        self.assertEqual(inst.runtime_overrides(), {})

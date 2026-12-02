@@ -258,3 +258,32 @@ class TestCapture(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestLiveSnapshot(unittest.TestCase):
+    """Mainsail's live view: the snapshot read quietly, one request at a time."""
+
+    def test_quiet_read_updates_the_status(self):
+        from unittest.mock import Mock
+        inst = Mock()
+        inst.serial_mgr.device_info = {"fa_diag": 1}
+        sent = []
+        inst.send_request = lambda request, callback: sent.append(callback)
+        diag = AssistDiagnostics(inst)
+        self.assertTrue(diag.live_snapshot())
+        self.assertTrue(diag.live_snapshot())          # still in flight: no second request
+        self.assertEqual(len(sent), 1)
+        sent[0](SNAPSHOT)
+        snap = diag.status()["snapshot"]
+        self.assertIn("hall1", snap)
+        self.assertIn("presence", snap)
+        self.assertIn("time", snap)
+        inst.gcode.respond_info.assert_not_called()
+        diag.live_snapshot()                           # answered: the next one goes out
+        self.assertEqual(len(sent), 2)
+
+    def test_no_snapshot_firmware(self):
+        from unittest.mock import Mock
+        inst = Mock()
+        inst.serial_mgr.device_info = {"fa_events": 1}
+        self.assertFalse(AssistDiagnostics(inst).live_snapshot())

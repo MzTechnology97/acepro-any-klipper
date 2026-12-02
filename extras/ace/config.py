@@ -273,6 +273,10 @@ def read_ace_config(config):
     # 3 insertion only (preloadmode2a); -1 = leave it
     ace_config["runtime_auto_preload_mode"] = config.getint(
         "runtime_auto_preload_mode", -1, minval=-1, maxval=3)
+    # OpenACE fa_diag: read the snapshot (Hall sensors, selector, motor) this often for
+    # Mainsail's live view, seconds; 0 = only on ACE_DIAG and events
+    ace_config["diagnostics_live_interval"] = config.getfloat(
+        "diagnostics_live_interval", 0., minval=0., maxval=60.)
     # OpenACE preloadmode2a: rewind after a confirmed input loss (spool end), 0..13; -1 = leave it
     ace_config["runtime_input_loss_rewind_mm"] = config.getint(
         "runtime_input_loss_rewind_mm", -1, minval=-1, maxval=13)

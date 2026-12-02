@@ -154,6 +154,7 @@ class AceInstance:
         self.runtime_host_stop_rewind_mm = int(ace_config.get("runtime_host_stop_rewind_mm", -1))
         self.runtime_auto_preload_mode = int(ace_config.get("runtime_auto_preload_mode", -1))
         self.runtime_input_loss_rewind_mm = int(ace_config.get("runtime_input_loss_rewind_mm", -1))
+        self.diagnostics_live_interval = float(ace_config.get("diagnostics_live_interval", 0.))
         self.runtime_preload_mm = int(ace_config.get("runtime_preload_mm", -1))
         self.toolhead_slow_loading_speed = float(ace_config["toolhead_slow_loading_speed"])
         self.heartbeat_interval = float(ace_config["heartbeat_interval"])
@@ -356,17 +357,18 @@ class AceInstance:
             from .assist_diag import preload_mode_supported, runtime_keys
             info = getattr(self.serial_mgr, "device_info", None)
             keys = runtime_keys(info)
-            mode = getattr(self, "runtime_auto_preload_mode", -1) if "auto_preload_mode" in keys else -1
+            value = self.runtime_setting
+            mode = value("auto_preload_mode") if "auto_preload_mode" in keys else -1
             notes = []
             if mode >= 0 and not preload_mode_supported(mode, info):
                 notes.append(f"auto_preload_mode {mode} needs preloadmode2a, using 2")
                 mode = 2
-            preload = getattr(self, "runtime_preload_mm", -1) if "preload_mm" in keys else -1
-            writes = [(name, value) for name, value in (
+            preload = value("preload_mm") if "preload_mm" in keys else -1
+            writes = [(name, v) for name, v in (
                 ("preload_mm", preload),
-                ("host_stop_rewind_mm", getattr(self, "runtime_host_stop_rewind_mm", -1)),
-                ("input_loss_rewind_mm", getattr(self, "runtime_input_loss_rewind_mm", -1)))
-                if value >= 0 and name in keys]
+                *((n, value(n)) for n in ("insertion_filter_ms", "assist_segment_mm", "assist_speed",
+                                          "host_stop_rewind_mm", "input_loss_rewind_mm")))
+                if v >= 0 and name in keys]
             gated = mode > 0 and preload >= 0
             if gated:
                 writes.insert(0, ("auto_preload_mode", 0))
@@ -426,6 +428,42 @@ class AceInstance:
     def state(self):
         """Shortcut to the centralised :class:`PersistentState`."""
         return self.manager.state
+
+    RUNTIME_OVERRIDES_VAR = "ace_runtime_overrides"
+    # runtime settings with a [ace] config option (runtime_<name>); the others come
+    # only from values saved with ACE_RUNTIME_CONFIG SAVE=1
+    RUNTIME_CONFIG_ATTRS = {"preload_mm": "runtime_preload_mm",
+                            "host_stop_rewind_mm": "runtime_host_stop_rewind_mm",
+                            "input_loss_rewind_mm": "runtime_input_loss_rewind_mm",
+                            "auto_preload_mode": "runtime_auto_preload_mode"}
+
+    def runtime_overrides(self):
+        """Settings saved from Mainsail / ACE_RUNTIME_CONFIG SAVE=1 for this unit."""
+        try:
+            saved = self.manager.state.get(self.RUNTIME_OVERRIDES_VAR, {}) or {}
+            return dict(saved.get(str(self.instance_num), {}) or {})
+        except Exception:
+            return {}
+
+    def save_runtime_overrides(self, values):
+        """values: {name: value}, None drops a saved value. Kept across restarts."""
+        saved = dict(self.manager.state.get(self.RUNTIME_OVERRIDES_VAR, {}) or {})
+        mine = dict(saved.get(str(self.instance_num), {}) or {})
+        for name, v in values.items():
+            if v is None:
+                mine.pop(name, None)
+            else:
+                mine[name] = int(v)
+        saved[str(self.instance_num)] = mine
+        self.manager.state.set_and_save(self.RUNTIME_OVERRIDES_VAR, saved)
+
+    def runtime_setting(self, name):
+        """The value to write at connect: a saved one wins over the config; -1 = leave it."""
+        saved = self.runtime_overrides()
+        if name in saved:
+            return int(saved[name])
+        attr = self.RUNTIME_CONFIG_ATTRS.get(name)
+        return int(getattr(self, attr, -1)) if attr else -1
 
     def _register_tool_macros(self):
         """Register T0-T3 (or T4-T7, etc.) macros for this instance."""
@@ -2668,6 +2706,7 @@ class AceInstance:
                 self._check_input_loss()
             except Exception as e:
                 logging.warning(f"ACE[{self.instance_num}]: input loss check failed: {e}")
+            self._maybe_live_diagnostics()
 
             # Restore pending feed assist after first successful heartbeat
             self._maybe_restore_pending_feed_assist()
@@ -2858,6 +2897,25 @@ class AceInstance:
             f" - restoring")
         self._pending_feed_assist_restore = slot
         self._feed_assist_restore_attempts = 0
+
+    def _maybe_live_diagnostics(self):
+        """SV08: read the OpenACE snapshot (Hall sensors, selector, motor) every
+        diagnostics_live_interval s for Mainsail's live view; 0 = off. Quiet: no log."""
+        interval = float(getattr(self, "diagnostics_live_interval", 0.) or 0.)
+        if interval <= 0:
+            return
+        now = self.reactor.monotonic()
+        if now - getattr(self, "_live_diag_last", -1e9) < interval:
+            return
+        self._live_diag_last = now
+        try:
+            diag = getattr(self, "_assist_diag", None)
+            if diag is None:
+                from .assist_diag import AssistDiagnostics
+                diag = self._assist_diag = AssistDiagnostics(self)
+            diag.live_snapshot()
+        except Exception as e:
+            logging.warning(f"ACE[{self.instance_num}]: live diagnostics failed: {e}")
 
     def _check_input_loss(self):
         """SV08: OpenACE fa_input_loss firmware keeps the last input loss it confirmed
@@ -3191,6 +3249,7 @@ class AceInstance:
                 if k.startswith("fa_") or k == "preload_defer"}
         diag = getattr(self, "_assist_diag", None)
         status["diagnostics"] = diag.status() if diag is not None else {}
+        status["runtime_saved"] = self.runtime_overrides()   # saved from Mainsail, over the config
 
         # Protocol-aware fallback label when the device does not report model metadata.
         if not status.get("model") and self.protocol_name == "ace2_proto":

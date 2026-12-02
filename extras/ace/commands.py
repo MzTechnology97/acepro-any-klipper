@@ -2747,7 +2747,9 @@ def cmd_ACE_DIAG(gcmd):
 def cmd_ACE_RUNTIME_CONFIG(gcmd):
     """OpenACE runtime settings (RAM only, reset with the ACE). No values: read.
     [INSTANCE=0] [PRELOAD_MM=] [INSERTION_FILTER_MS=] [ASSIST_SEGMENT_MM=] [ASSIST_SPEED=]
-    [HOST_STOP_REWIND_MM=] [AUTO_PRELOAD_MODE=] [INPUT_LOSS_REWIND_MM=] [RESET=1]"""
+    [HOST_STOP_REWIND_MM=] [AUTO_PRELOAD_MODE=] [INPUT_LOSS_REWIND_MM=] [RESET=1]
+    [SAVE=1]: keep the accepted values (written again at every connect, over the config)
+    [FORGET=1]: drop the saved values, back to the config (firmware defaults without one)"""
     from .assist_diag import preload_mode_supported, runtime_keys
     ace = ace_get_instance(gcmd)
     diag = getattr(ace, "_assist_diag", None)
@@ -2771,11 +2773,22 @@ def cmd_ACE_RUNTIME_CONFIG(gcmd):
                 value, getattr(getattr(ace, "serial_mgr", None), "device_info", None)):
             raise gcmd.error(f"AUTO_PRELOAD_MODE={value} needs a newer OpenACE firmware")
         writes.append((name, value))
-    if writes and get_printer().lookup_object("print_stats").get_status(
+    forget = gcmd.get_int("FORGET", 0)
+    save = gcmd.get_int("SAVE", 0)
+    if (writes or forget) and get_printer().lookup_object("print_stats").get_status(
             ace.reactor.monotonic())["state"] in ("printing", "paused"):
         raise gcmd.error("ACE runtime settings can only be changed with no print running")
+    if forget:
+        dropped = ace.runtime_overrides()
+        ace.save_runtime_overrides({name: None for name in dropped})
+        # no config option: back to the firmware default; the rest from the config
+        writes = [(n, keys[n][1]) for n in dropped if n in keys and n not in ace.RUNTIME_CONFIG_ATTRS]
+        ace.apply_runtime_settings()
 
     def done(lines):
+        if save:
+            ace.save_runtime_overrides({n: v for n, v in writes if f"{n}={v}: ok" in lines})
+            lines = lines + ["saved: written again at every connect"]
         values = diag.runtime or {}
         shown = ", ".join(f"{n} {values.get(n)}" for n in keys)
         if "preload_hold" in values:
