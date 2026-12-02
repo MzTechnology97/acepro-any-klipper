@@ -3819,6 +3819,9 @@ class AceManager:
                 "runout_groups": self.endless_spool.runout_groups(),
                 "runout": self.endless_spool.runout_status(),
                 "spool_handoff": self.spool_handoff.status(),
+                # per-slot extruder sync (ACE_SET_SYNC), kept while the slot is empty
+                "sync_tools": list(self.state.get("ace_sync_tools", []) or []),
+                "sync_supported": self._sync_supported(),
                 "stats": self.stats_status(),
                 "lanes": self._moonraker_lane_sync.lane_entries(),
                 "lane_sync_enabled": bool(self._moonraker_lane_sync.enabled),
@@ -3846,6 +3849,11 @@ class AceManager:
                 "box_tag_tools": [],
                 **tool_numbering,
             }
+
+    def _sync_supported(self):
+        """An ACE runs firmware with extruder sync (OpenACE fa_sync_feed, requested)."""
+        return any((getattr(getattr(inst, "serial_mgr", None), "device_info", None) or {}).get("fa_sync_feed")
+                   for inst in self.instances)
 
     def _box_tag_tools(self):
         """Tools whose loaded spool the box identified by its own tag: a

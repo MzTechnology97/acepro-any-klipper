@@ -1174,6 +1174,30 @@ def cmd_ACE_ENABLE_ENDLESS_SPOOL(gcmd):
     logging.info("ACE: Endless spool ENABLED (persisted)")
 
 
+SYNC_TOOLS_VAR = "ace_sync_tools"
+
+
+def cmd_ACE_SET_SYNC(gcmd):
+    """Extruder sync for one slot (flexible filament): T=<tool> ENABLE=1|0.
+    Kept per slot across restarts and empty spools. Used only while printing with
+    that slot loaded in the toolhead; loads, unloads and swaps stay as they are.
+    Can be changed during a print."""
+    manager = ace_get_manager(0)
+    tool = gcmd.get_int("T", minval=0)
+    if get_instance_from_tool(tool) == -1:
+        raise gcmd.error(f"T{tool} is not an ACE slot")
+    tools = set(manager.state.get(SYNC_TOOLS_VAR, []) or [])
+    if gcmd.get_int("ENABLE", 1, minval=0, maxval=1):
+        tools.add(tool)
+    else:
+        tools.discard(tool)
+    manager.state.set_and_save(SYNC_TOOLS_VAR, sorted(tools))
+    on = tool in tools
+    note = "" if not on or manager._sync_supported() else (
+        " - the ACE firmware has no extruder sync yet: feed assist as usual")
+    gcmd.respond_info(f"ACE: extruder sync for T{tool} {'on' if on else 'off'}{note}")
+
+
 def cmd_ACE_DISABLE_ENDLESS_SPOOL(gcmd):
     """Disable endless spool (stop automatic material matching on runout)."""
     manager = ace_get_manager(0)
@@ -2829,6 +2853,8 @@ ACE_COMMANDS = [
     ("ACE_SET_PURGE_AMOUNT", cmd_ACE_SET_PURGE_AMOUNT, "Set purge parameters. PURGELENGTH= PURGESPEED= [INSTANCE=]"),
     ("ACE_QUERY_SLOTS", cmd_ACE_QUERY_SLOTS, "Query slots. INSTANCE= (omit to query all)"),
     ("ACE_ENABLE_ENDLESS_SPOOL", cmd_ACE_ENABLE_ENDLESS_SPOOL, "Enable endless spool"),
+    ("ACE_SET_SYNC", cmd_ACE_SET_SYNC,
+     "Extruder sync for one slot while printing (flexible filament). T=<tool> ENABLE=1|0"),
     ("ACE_DISABLE_ENDLESS_SPOOL", cmd_ACE_DISABLE_ENDLESS_SPOOL, "Disable endless spool"),
     ("ACE_ENDLESS_SPOOL_STATUS", cmd_ACE_ENDLESS_SPOOL_STATUS, "Query endless spool status."),
     ("ACE_ENABLE_RFID_SYNC", cmd_ACE_ENABLE_RFID_SYNC, "Enable RFID inventory sync. [INSTANCE=] optional"),
