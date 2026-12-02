@@ -75,14 +75,21 @@ RUNTIME_KEYS = {
     "insertion_filter_ms": (2, 500, 500, 3000),
     "assist_segment_mm": (3, 17, 5, 17),
     "assist_speed": (4, 28, 10, 28),
-    # unwind1a (fa_host_stop_rewind): the cleanup rewind after a host stop of assist, 13 = stock
+    # unwind1a (fa_host_stop_rewind): the cleanup rewind after a host stop of assist, 13 = stock;
+    # preloadmode2a applies it to every ordinary assist cleanup
     "host_stop_rewind_mm": (5, 13, 0, 13),
-    # preloadmode1a: 0 no automatic preload, 1 stock (unwind1a), 2 coordinated with the host loads
-    "auto_preload_mode": (6, 1, 0, 2),
+    # preloadmode1a: 0 no automatic preload, 1 stock (unwind1a), 2 coordinated with the host loads,
+    # 3 insertion only (preloadmode2a, fa_preload_insert_only)
+    "auto_preload_mode": (6, 1, 0, 3),
+    # preloadmode2a: cleanup rewind after a confirmed input loss (spool end), 0 = none
+    "input_loss_rewind_mm": (7, 0, 0, 13),
 }
 # keys a firmware only has with this capability
 RUNTIME_KEY_CAPS = {"host_stop_rewind_mm": "fa_host_stop_rewind",
-                    "auto_preload_mode": "fa_auto_preload_mode"}
+                    "auto_preload_mode": "fa_auto_preload_mode",
+                    "input_loss_rewind_mm": "fa_input_loss_rewind"}
+# auto_preload_mode values a firmware only has with this capability
+PRELOAD_MODE_CAPS = {3: "fa_preload_insert_only"}
 # preloadmode1a runtime_config preload_hold_reason
 PRELOAD_HOLD_REASONS = ("none", "automatic preload disabled", "slot loaded toward the toolhead",
                         "after an unwind", "fault or link down")
@@ -93,6 +100,12 @@ def runtime_keys(device_info):
     info = device_info or {}
     return {n: v for n, v in RUNTIME_KEYS.items()
             if n not in RUNTIME_KEY_CAPS or info.get(RUNTIME_KEY_CAPS[n])}
+
+
+def preload_mode_supported(mode, device_info):
+    """auto_preload_mode 3 needs preloadmode2a (the firmware refuses it otherwise)."""
+    cap = PRELOAD_MODE_CAPS.get(mode)
+    return cap is None or bool((device_info or {}).get(cap))
 # runtime_config2: why the firmware refuses a write (idle_blockers bit mask)
 IDLE_BLOCKERS = (
     (1, "no memory for the settings"), (2, "USB not ready"), (4, "fault observed"),
@@ -415,7 +428,7 @@ class AssistDiagnostics:
                 if isinstance(r.get("idle_blockers"), int):
                     self.runtime["idle_blockers"] = r["idle_blockers"]
                     self.runtime["blocked_by"] = blocker_names(r["idle_blockers"])
-                for k in ("loaded_slot_mask", "preload_queue_raw"):
+                for k in ("loaded_slot_mask", "preload_queue_raw", "insertion_eligible_mask"):
                     if k in r:
                         self.runtime[k] = r[k]
                 hold = r.get("preload_hold_reason")

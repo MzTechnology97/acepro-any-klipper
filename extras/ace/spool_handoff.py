@@ -30,10 +30,13 @@ TICK_S = 0.4
 # load_retry_retract_length, the same as a normal load
 GEARS_PAST_SENSOR_MM = 40.0   # toolhead sensor -> well into the extruder gears
 MAX_TOOLHEAD_GAP_MM = 25.0    # toolhead sensor empty this long: the new tip did not arrive
+# shortcut: fixed bound for the tail's way from the ACE input to the external sensor
+# (ACE + tube to the splitter, ~1 m on the SV08); make it a config option if a setup needs more
+SUSPEND_MAX_MM = 2000.0
 
 
 class SpoolHandoff:
-    def __init__(self, manager, enabled, rdm_to_toolhead_mm):
+    def __init__(self, manager, enabled, rdm_to_toolhead_mm, suspend_pin=""):
         self.manager = manager
         self.printer = manager.printer
         self.reactor = manager.reactor
@@ -42,6 +45,10 @@ class SpoolHandoff:
         self.rdm_to_toolhead = float(rdm_to_toolhead_mm)
         self.active = None
         self._timer = None
+        # output_pin (Orbiter tangle switch) off while the free tail is dragged unassisted
+        self.suspend_pin = str(suspend_pin or "").strip()
+        self._suspend = None
+        self._suspend_timer = None
 
     # ------------------------------------------------------------------
     def is_active(self):
@@ -56,7 +63,90 @@ class SpoolHandoff:
             "to_tool": h["to"] if h else -1,
             "phase": h["phase"] if h else "",
             "attempt": h["attempt"] if h else 0,
+            "pin_suspended": self.suspend_pin if self._suspend else "",
         }
+
+    # ------------------------------------------------------------------
+    def on_input_loss(self, tool, inst, slot):
+        """The ACE confirmed tool's spool end at its input (2 s without filament).
+        Its free tail is now dragged unassisted by the extruder through the tubes
+        up to the external sensor: switch suspend_pin off until the next spool
+        reaches that sensor. Left alone when it is already off (the user's choice)."""
+        if not (self.enabled and self.suspend_pin) or self._suspend is not None:
+            return False
+        state = self.manager.state
+        if (self._print_state() != "printing"
+                or state.get("ace_current_index", -1) != tool
+                or not state.get("ace_endless_spool_enabled", False)):
+            return False
+        pin = self.printer.lookup_object("output_pin " + self.suspend_pin, None)
+        if pin is None:
+            return False
+        prev = pin.get_status(self.reactor.monotonic()).get("value", 0)
+        if not prev:
+            return False
+        try:
+            e0 = self._extruded()
+        except Exception:
+            return False
+        self._suspend = {"tool": tool, "inst": inst, "slot": slot, "e0": e0, "prev": prev}
+        self._set_pin(0, f"ACE: T{tool}'s spool ended at the ACE input - {self.suspend_pin}"
+                         f" off until the next spool reaches the external sensor")
+        self._suspend_timer = self.reactor.register_timer(
+            self._suspend_tick, self.reactor.monotonic() + TICK_S)
+        return True
+
+    def resume_pin(self, why):
+        """Put suspend_pin back to the value it had. No-op when it was not suspended."""
+        s = self._suspend
+        if s is None:
+            return
+        self._suspend = None
+        if self._suspend_timer is not None:
+            try:
+                self.reactor.unregister_timer(self._suspend_timer)
+            except Exception:
+                pass
+            self._suspend_timer = None
+        self._set_pin(s["prev"], f"ACE: {self.suspend_pin} back on: {why}")
+
+    def _set_pin(self, value, msg):
+        def run(_eventtime):
+            try:
+                self.gcode.run_script(f"SET_PIN PIN={self.suspend_pin} VALUE={value:g}")
+                self.gcode.respond_info(msg)
+            except Exception as e:
+                self.gcode.respond_info(f"ACE: SET_PIN {self.suspend_pin} failed: {e}")
+        self.reactor.register_callback(run)
+
+    def _suspend_tick(self, eventtime):
+        """Until a handoff takes over: put the pin back when the print ends or
+        pauses, the loss was false (filament at the input again), or the tail
+        never reached the external sensor."""
+        s = self._suspend
+        if s is None:
+            return self.reactor.NEVER
+        state = self._print_state()
+        if state not in ("printing", "paused"):
+            self.resume_pin(f"print {state or 'ended'}")
+            return self.reactor.NEVER
+        if self.active is not None:
+            return eventtime + TICK_S   # the handoff puts it back
+        if state == "paused":
+            self.resume_pin("print paused")
+            return self.reactor.NEVER
+        presence = (getattr(s["inst"], "_info", None) or {}).get("input_presence")
+        if isinstance(presence, list) and s["slot"] < len(presence) and presence[s["slot"]] == 1:
+            self.resume_pin(f"T{s['tool']} reads filament at the ACE input again")
+            return self.reactor.NEVER
+        try:
+            used = self._extruded() - s["e0"]
+        except Exception:
+            return eventtime + TICK_S
+        if used > SUSPEND_MAX_MM:
+            self.resume_pin(f"no spool end at the external sensor within {SUSPEND_MAX_MM:g} mm")
+            return self.reactor.NEVER
+        return eventtime + TICK_S
 
     def _extruded(self):
         """Filament the extruder has really moved (not the queued moves)."""
@@ -170,6 +260,7 @@ class SpoolHandoff:
         h["phase"] = "assist"
         self.gcode.respond_info(
             f"ACE: T{h['to']} pushed against T{h['from']}'s tail (feed assist)")
+        self.resume_pin(f"T{h['to']} reached the external sensor")
 
     def _tick(self, eventtime):
         h = self.active
@@ -216,6 +307,7 @@ class SpoolHandoff:
         frm, to = h["from"], h["to"]
         self.active = None
         self._timer = None
+        self.resume_pin("spool handoff done")
         mgr = self.manager
         mgr.state.set("ace_current_index", to)
         try:
@@ -252,6 +344,7 @@ class SpoolHandoff:
             except Exception:
                 pass
             self._timer = None
+        self.resume_pin("spool handoff stopped")
         if h is None:
             return
         self.gcode.respond_info(f"ACE: spool handoff stopped: {reason}")

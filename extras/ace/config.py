@@ -245,6 +245,10 @@ def read_ace_config(config):
     ace_config["spool_handoff"] = config.getboolean("spool_handoff", False)
     ace_config["spool_handoff_rdm_to_toolhead"] = config.getfloat(
         "spool_handoff_rdm_to_toolhead", 600., minval=0.)
+    # SV08: output_pin switched off from the ACE's confirmed spool end until the next
+    # spool reaches the external sensor (the Orbiter tangle switch: the free tail is
+    # dragged through the tubes unassisted). Empty = none.
+    ace_config["spool_handoff_suspend_pin"] = config.get("spool_handoff_suspend_pin", "").strip()
     # Extra attempts when a load does not reach the toolhead sensor.
     ace_config["toolhead_load_retries"] = max(0, config.getint("toolhead_load_retries", 0))
     # SV08: how far a failed load attempt pulls the filament back before the next
@@ -265,9 +269,13 @@ def read_ace_config(config):
     # (300..650, stock 650); SV08: shorter than the ACE -> splitter tube. -1 = leave it
     ace_config["runtime_preload_mm"] = config.getint(
         "runtime_preload_mm", -1, minval=-1, maxval=650)
-    # OpenACE preloadmode1a: automatic preload 0 off, 1 stock, 2 coordinated; -1 = leave it
+    # OpenACE preloadmode1a: automatic preload 0 off, 1 stock, 2 coordinated,
+    # 3 insertion only (preloadmode2a); -1 = leave it
     ace_config["runtime_auto_preload_mode"] = config.getint(
-        "runtime_auto_preload_mode", -1, minval=-1, maxval=2)
+        "runtime_auto_preload_mode", -1, minval=-1, maxval=3)
+    # OpenACE preloadmode2a: rewind after a confirmed input loss (spool end), 0..13; -1 = leave it
+    ace_config["runtime_input_loss_rewind_mm"] = config.getint(
+        "runtime_input_loss_rewind_mm", -1, minval=-1, maxval=13)
     ace_config["timeout_multiplier"] = config.getint("timeout_multiplier", 2)
     ace_config["default_color_change_purge_length"] = config.getint("default_color_change_purge_length", "50")
     ace_config["default_color_change_purge_speed"] = config.getint("default_color_change_purge_speed", "400")

@@ -4,7 +4,8 @@ from unittest.mock import Mock, patch
 
 from ace.config import ACE_INSTANCES, SENSOR_RDM
 from ace.runout_monitor import RunoutMonitor
-from ace.spool_handoff import GEARS_PAST_SENSOR_MM, MAX_TOOLHEAD_GAP_MM, SpoolHandoff, joint_step
+from ace.spool_handoff import (GEARS_PAST_SENSOR_MM, MAX_TOOLHEAD_GAP_MM, SUSPEND_MAX_MM,
+                               SpoolHandoff, joint_step)
 from test_chain_stats import make_spool
 
 
@@ -184,3 +185,75 @@ class TestMonitorEdge(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSuspendPin(unittest.TestCase):
+    """The ACE confirmed a spool end at its input: the Orbiter tangle switch is
+    off until the next spool reaches the external sensor, and always comes back."""
+
+    def make(self, pin_value=1.0, state="printing", current=1, endless=True):
+        manager = Mock()
+        manager.reactor = Mock()
+        manager.reactor.monotonic.return_value = 0.0
+        manager.reactor.NEVER = 9e99
+        manager.reactor.register_callback = lambda cb, *a: cb(0.0)
+        manager.state.get = lambda k, d=None: {
+            "ace_current_index": current, "ace_endless_spool_enabled": endless}.get(k, d)
+        pin = Mock()
+        pin.get_status.return_value = {"value": pin_value}
+        manager.printer.lookup_object = lambda name, default=None: (
+            pin if name == "output_pin tangle_detect" else default)
+        handoff = SpoolHandoff(manager, True, 630.0, "tangle_detect")
+        handoff._print_state = Mock(return_value=state)
+        handoff._extruded = Mock(return_value=100.0)
+        self.inst = Mock()
+        self.inst._info = {"input_presence": [1, 0, 0, 1]}
+        return handoff, manager
+
+    def pins(self, manager):
+        return [c.args[0] for c in manager.gcode.run_script.call_args_list]
+
+    def test_off_on_loss_back_when_the_new_spool_reaches_the_sensor(self):
+        handoff, manager = self.make()
+        self.assertTrue(handoff.on_input_loss(1, self.inst, 1))
+        self.assertEqual(self.pins(manager), ["SET_PIN PIN=tangle_detect VALUE=0"])
+        self.assertEqual(handoff.status()["pin_suspended"], "tangle_detect")
+        # the tail is on its way: still off
+        handoff._extruded.return_value = 900.0
+        self.assertNotEqual(handoff._suspend_tick(1.0), manager.reactor.NEVER)
+        handoff.resume_pin("T0 reached the external sensor")
+        self.assertEqual(self.pins(manager)[-1], "SET_PIN PIN=tangle_detect VALUE=1")
+        self.assertEqual(handoff.status()["pin_suspended"], "")
+
+    def test_left_alone(self):
+        for kw in ({"pin_value": 0.0}, {"state": "paused"}, {"current": 0}, {"endless": False}):
+            handoff, manager = self.make(**kw)
+            self.assertFalse(handoff.on_input_loss(1, self.inst, 1), kw)
+            manager.gcode.run_script.assert_not_called()
+
+    def test_back_on_print_end_false_loss_or_too_far(self):
+        cases = (
+            ({"state": "cancelled"}, None, None),
+            ({"state": "paused"}, None, None),                  # no handoff: user takes over
+            ({}, [1, 1, 0, 1], None),                           # filament at the input again
+            ({}, None, 100.0 + SUSPEND_MAX_MM + 1),             # tail never got to the sensor
+        )
+        for kw, presence, extruded in cases:
+            handoff, manager = self.make()
+            handoff.on_input_loss(1, self.inst, 1)
+            if kw:
+                handoff._print_state.return_value = kw["state"]
+            if presence:
+                self.inst._info["input_presence"] = presence
+            if extruded:
+                handoff._extruded.return_value = extruded
+            self.assertEqual(handoff._suspend_tick(1.0), manager.reactor.NEVER, kw)
+            self.assertEqual(self.pins(manager)[-1], "SET_PIN PIN=tangle_detect VALUE=1", kw)
+
+    def test_handoff_abort_puts_it_back(self):
+        handoff, manager = self.make()
+        handoff.on_input_loss(1, self.inst, 1)
+        handoff.active = {"from": 1, "to": 0, "inst": self.inst, "slot": 0, "phase": "feed"}
+        manager.capture_ace_diagnostics = None
+        handoff.abort("test")
+        self.assertEqual(self.pins(manager)[-1], "SET_PIN PIN=tangle_detect VALUE=1")

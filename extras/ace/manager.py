@@ -342,7 +342,8 @@ class AceManager:
         # SV08: queue an identical spool behind a running-out one (spool_handoff.py)
         self.spool_handoff = SpoolHandoff(
             self, self.ace_config.get("spool_handoff", False),
-            self.ace_config.get("spool_handoff_rdm_to_toolhead", 600.))
+            self.ace_config.get("spool_handoff_rdm_to_toolhead", 600.),
+            self.ace_config.get("spool_handoff_suspend_pin", ""))
 
         self.toolchange_in_progress = False
         self.toolchange_phase = ""

@@ -105,7 +105,16 @@ class TestRuntimeKeys(unittest.TestCase):
         self.assertIn("assist_speed", keys)
         self.assertNotIn("auto_preload_mode", keys)
         keys = runtime_keys({"fa_runtime_config": 1, "fa_auto_preload_mode": 1})
-        self.assertEqual(keys["auto_preload_mode"], (6, 1, 0, 2))
+        self.assertEqual(keys["auto_preload_mode"], (6, 1, 0, 3))
+        self.assertNotIn("input_loss_rewind_mm", keys)
+
+    def test_preloadmode2a_keys(self):
+        from ace.assist_diag import preload_mode_supported, runtime_keys
+        keys = runtime_keys({"fa_runtime_config": 1, "fa_input_loss_rewind": 1})
+        self.assertEqual(keys["input_loss_rewind_mm"], (7, 0, 0, 13))
+        self.assertFalse(preload_mode_supported(3, {"fa_auto_preload_mode": 1}))
+        self.assertTrue(preload_mode_supported(3, {"fa_preload_insert_only": 1}))
+        self.assertTrue(preload_mode_supported(2, {}))
 
 
 class TestApplyAtConnect(unittest.TestCase):
@@ -163,6 +172,37 @@ class TestApplyAtConnect(unittest.TestCase):
         self.assertEqual(inst._assist_diag.runtime_config.call_args[0][0],
                          [("preload_mm", 350), ("host_stop_rewind_mm", 3), ("auto_preload_mode", 0)])
 
+    PM2A = {"fa_host_stop_rewind": 1, "fa_auto_preload_mode": 1,
+            "fa_input_loss_rewind": 1, "fa_preload_insert_only": 1}
+
+    def test_preloadmode2a_loss_rewind_and_mode_3(self):
+        inst = self.inst(3, self.PM2A, preload=3)
+        inst.runtime_input_loss_rewind_mm = 0
+        inst.apply_runtime_settings()
+        self.assertEqual(inst._assist_diag.runtime_config.call_args[0][0],
+                         [("host_stop_rewind_mm", 3), ("input_loss_rewind_mm", 0),
+                          ("auto_preload_mode", 3)])
+
+    def test_mode_3_without_preloadmode2a_falls_back_to_2(self):
+        info = {"fa_host_stop_rewind": 1, "fa_auto_preload_mode": 1}
+        inst = self.inst(3, info, preload=3)
+        inst.runtime_input_loss_rewind_mm = 0          # no key 7 either: not written
+        inst.apply_runtime_settings()
+        writes, done = inst._assist_diag.runtime_config.call_args[0]
+        self.assertEqual(writes, [("host_stop_rewind_mm", 3), ("auto_preload_mode", 2)])
+        done(["host_stop_rewind_mm=3: ok", "auto_preload_mode=2: ok"])
+        self.assertIn("needs preloadmode2a, using 2", inst.gcode.respond_info.call_args[0][0])
+
+    def test_refused_mode_is_retried(self):
+        inst = self.inst(3, self.PM2A, preload=3)
+        inst.reactor = Mock()
+        inst.reactor.monotonic.return_value = 0.0
+        inst.apply_runtime_settings()
+        done = inst._assist_diag.runtime_config.call_args[0][1]
+        done(["host_stop_rewind_mm=3: ok", "auto_preload_mode=3: busy (preload queued)"])
+        inst.reactor.register_callback.assert_called_once()
+        self.assertIn("not accepted, retrying", inst.gcode.respond_info.call_args[0][0])
+
     def test_left_alone(self):
         for value, info in ((-1, {"fa_host_stop_rewind": 1}), (3, {"fa_runtime_config": 1})):
             inst = self.inst(value, info)
@@ -188,6 +228,19 @@ class TestRuntimeConfig(unittest.TestCase):
         self.assertEqual((r["auto_preload_mode"], r["loaded_slot_mask"], r["preload_hold"]),
                          (0, 2, "automatic preload disabled"))
         self.assertEqual(r["preload_queue_raw"], [255, 1, 255, 255, 255])
+
+    def test_preloadmode2a_fields(self):
+        inst = Mock()
+        sent = []
+        inst.send_request = lambda request, callback: sent.append(callback)
+        diag = AssistDiagnostics(inst)
+        diag.runtime_config()
+        sent[0](response={"code": 0, "result": {
+            "schema": 1, "available": True, "auto_preload_mode": 3,
+            "input_loss_rewind_mm": 0, "insertion_eligible_mask": 4}})
+        r = diag.status()["runtime_config"]
+        self.assertEqual((r["auto_preload_mode"], r["input_loss_rewind_mm"],
+                          r["insertion_eligible_mask"]), (3, 0, 4))
 
     def test_writes_go_one_at_a_time(self):
         inst = Mock()

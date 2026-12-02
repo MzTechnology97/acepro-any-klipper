@@ -153,6 +153,7 @@ class AceInstance:
         self.load_buffer_preload_length = float(ace_config.get("load_buffer_preload_length", 0.))
         self.runtime_host_stop_rewind_mm = int(ace_config.get("runtime_host_stop_rewind_mm", -1))
         self.runtime_auto_preload_mode = int(ace_config.get("runtime_auto_preload_mode", -1))
+        self.runtime_input_loss_rewind_mm = int(ace_config.get("runtime_input_loss_rewind_mm", -1))
         self.runtime_preload_mm = int(ace_config.get("runtime_preload_mm", -1))
         self.toolhead_slow_loading_speed = float(ace_config["toolhead_slow_loading_speed"])
         self.heartbeat_interval = float(ace_config["heartbeat_interval"])
@@ -352,13 +353,19 @@ class AceInstance:
         while an insertion is pending (2026-12-01: mode 2 got in, 350 mm did not, and
         a new spool would have been pushed the stock 650 mm, past the splitter)."""
         try:
-            from .assist_diag import runtime_keys
-            keys = runtime_keys(getattr(self.serial_mgr, "device_info", None))
+            from .assist_diag import preload_mode_supported, runtime_keys
+            info = getattr(self.serial_mgr, "device_info", None)
+            keys = runtime_keys(info)
             mode = getattr(self, "runtime_auto_preload_mode", -1) if "auto_preload_mode" in keys else -1
+            notes = []
+            if mode >= 0 and not preload_mode_supported(mode, info):
+                notes.append(f"auto_preload_mode {mode} needs preloadmode2a, using 2")
+                mode = 2
             preload = getattr(self, "runtime_preload_mm", -1) if "preload_mm" in keys else -1
             writes = [(name, value) for name, value in (
                 ("preload_mm", preload),
-                ("host_stop_rewind_mm", getattr(self, "runtime_host_stop_rewind_mm", -1)))
+                ("host_stop_rewind_mm", getattr(self, "runtime_host_stop_rewind_mm", -1)),
+                ("input_loss_rewind_mm", getattr(self, "runtime_input_loss_rewind_mm", -1)))
                 if value >= 0 and name in keys]
             gated = mode > 0 and preload >= 0
             if gated:
@@ -372,7 +379,21 @@ class AceInstance:
                 from .assist_diag import AssistDiagnostics
                 diag = self._assist_diag = AssistDiagnostics(self)
 
+            retry = attempt < self.RUNTIME_RETRIES
+            retry_note = f", retrying in {self.RUNTIME_RETRY_S:.0f} s" if retry else ""
+
+            def schedule_retry():
+                if retry:
+                    self.reactor.register_callback(
+                        lambda e: self.apply_runtime_settings(attempt + 1),
+                        self.reactor.monotonic() + self.RUNTIME_RETRY_S)
+
             def report(lines):
+                lines = notes + lines
+                # mode 3 is refused while a preload is queued or an insertion pending
+                if mode >= 0 and f"auto_preload_mode={mode}: ok" not in lines:
+                    lines.append(f"auto_preload_mode {mode} not accepted{retry_note}")
+                    schedule_retry()
                 self.gcode.respond_info(
                     f"ACE[{self.instance_num}]: runtime setting from the config: " + "; ".join(lines))
 
@@ -380,13 +401,11 @@ class AceInstance:
                 if f"preload_mm={preload}: ok" in lines:
                     diag.runtime_config([("auto_preload_mode", mode)], lambda more: report(lines + more))
                     return
-                retry = attempt < self.RUNTIME_RETRIES
-                report(lines + ["automatic preload left off until preload_mm is accepted"
-                                + (f", retrying in {self.RUNTIME_RETRY_S:.0f} s" if retry else "")])
-                if retry:
-                    self.reactor.register_callback(
-                        lambda e: self.apply_runtime_settings(attempt + 1),
-                        self.reactor.monotonic() + self.RUNTIME_RETRY_S)
+                self.gcode.respond_info(
+                    f"ACE[{self.instance_num}]: runtime setting from the config: "
+                    + "; ".join(notes + lines + ["automatic preload left off until preload_mm"
+                                                 f" is accepted{retry_note}"]))
+                schedule_retry()
 
             diag.runtime_config(writes, then_enable if gated else report)
             return True
@@ -2856,6 +2875,9 @@ class AceInstance:
             f"ACE[{self.instance_num}]: the ACE lost T{self.tool_offset + key[0]}'s filament"
             f" at its input while assisting (no filament for 2 s)")
         self.capture_diagnostics("input loss")
+        handoff = getattr(self.manager, "spool_handoff", None)
+        if handoff is not None:
+            handoff.on_input_loss(self.tool_offset + key[0], self, key[0])
 
     def _maybe_restore_pending_feed_assist(self):
         """
