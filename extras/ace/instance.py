@@ -2839,6 +2839,10 @@ class AceInstance:
             if handoff is not None and handoff.is_active():
                 self._ace1_fa_base = None   # the old tail is still being printed
                 return
+            logic = getattr(self.manager, "logic", None)
+            if callable(logic) and logic("stall_pause") is False:
+                self._ace1_fa_base = None   # switched off in Mainsail
+                return
         count = self._info.get("feed_assist_count")
         if count is None or self._is_slot_empty(slot):
             self._ace1_fa_base = None

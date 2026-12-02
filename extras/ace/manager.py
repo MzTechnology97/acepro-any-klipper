@@ -45,6 +45,10 @@ from .ace2_bus import Ace2BusSession
 from .endless_spool import EndlessSpool
 from .runout_monitor import RunoutMonitor
 from .spool_handoff import SpoolHandoff
+
+# SV08: driver behaviours switched from Mainsail, saved in this variable (ACE_SET_LOGIC)
+LOGIC_VAR = "ace_logic"
+LOGIC_SWITCHES = ("spool_handoff", "stall_pause", "prefer_loaded", "auto_unload")
 from .idle_assist import IdleFeedAssist
 from .moonraker_lane_sync import MoonrakerLaneSyncAdapter
 from .tool_map import ToolMap
@@ -447,6 +451,16 @@ class AceManager:
                 f"(saved tool numbers moved from T{moved_from})"
             )
 
+    def logic(self, name):
+        """SV08: a driver behaviour switched from Mainsail (ACE_SET_LOGIC), kept across
+        restarts; without a saved value the config (spool_handoff) or ON."""
+        saved = self.state.get(LOGIC_VAR, {}) or {}
+        if name in saved:
+            return bool(saved[name])
+        if name == "spool_handoff":
+            return bool(self.ace_config.get("spool_handoff", False))
+        return True
+
     def _handle_ready(self):
         """
         Called when Klipper is ready.
@@ -456,6 +470,7 @@ class AceManager:
         # Drop persisted keys from earlier configs before any shared-bus
         # connect can read a stale binding key.
         self._cleanup_stale_persistent_keys()
+        self.spool_handoff.enabled = self.logic("spool_handoff")   # SV08: Mainsail switch wins
 
         # Set toolhead on all instances
         toolhead = self.printer.lookup_object("toolhead")
@@ -3822,6 +3837,7 @@ class AceManager:
                 # per-slot extruder sync (ACE_SET_SYNC), kept while the slot is empty
                 "sync_tools": list(self.state.get("ace_sync_tools", []) or []),
                 "sync_supported": self._sync_supported(),
+                "logic": {name: self.logic(name) for name in LOGIC_SWITCHES},
                 "stats": self.stats_status(),
                 "lanes": self._moonraker_lane_sync.lane_entries(),
                 "lane_sync_enabled": bool(self._moonraker_lane_sync.enabled),

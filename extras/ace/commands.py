@@ -1177,6 +1177,26 @@ def cmd_ACE_ENABLE_ENDLESS_SPOOL(gcmd):
 SYNC_TOOLS_VAR = "ace_sync_tools"
 
 
+def cmd_ACE_SET_LOGIC(gcmd):
+    """Switch a driver behaviour on or off, kept across restarts: NAME=<switch> ENABLE=1|0.
+    spool_handoff: queue an identical spool behind a running-out one (testa-coda)
+    stall_pause: pause when the ACE does not push while the extruder pushes (clog, jam)
+    prefer_loaded: print on with an identical spool already loaded (no choice of yours)
+    auto_unload: unload the spool at the end of a finished print (END_PRINT)"""
+    from .manager import LOGIC_SWITCHES, LOGIC_VAR
+    manager = ace_get_manager(0)
+    name = gcmd.get("NAME", "").strip().lower()
+    if name not in LOGIC_SWITCHES:
+        raise gcmd.error(f"NAME must be one of: {', '.join(LOGIC_SWITCHES)}")
+    on = bool(gcmd.get_int("ENABLE", minval=0, maxval=1))
+    saved = dict(manager.state.get(LOGIC_VAR, {}) or {})
+    saved[name] = on
+    manager.state.set_and_save(LOGIC_VAR, saved)
+    if name == "spool_handoff":
+        manager.spool_handoff.enabled = on   # a handoff already running finishes
+    gcmd.respond_info(f"ACE: {name} {'on' if on else 'off'}")
+
+
 def cmd_ACE_SET_SYNC(gcmd):
     """Extruder sync for one slot (flexible filament): T=<tool> ENABLE=1|0.
     Kept per slot across restarts and empty spools. Used only while printing with
@@ -2855,6 +2875,8 @@ ACE_COMMANDS = [
     ("ACE_ENABLE_ENDLESS_SPOOL", cmd_ACE_ENABLE_ENDLESS_SPOOL, "Enable endless spool"),
     ("ACE_SET_SYNC", cmd_ACE_SET_SYNC,
      "Extruder sync for one slot while printing (flexible filament). T=<tool> ENABLE=1|0"),
+    ("ACE_SET_LOGIC", cmd_ACE_SET_LOGIC,
+     "Switch a driver behaviour, kept across restarts. NAME=spool_handoff|stall_pause|prefer_loaded|auto_unload ENABLE=1|0"),
     ("ACE_DISABLE_ENDLESS_SPOOL", cmd_ACE_DISABLE_ENDLESS_SPOOL, "Disable endless spool"),
     ("ACE_ENDLESS_SPOOL_STATUS", cmd_ACE_ENDLESS_SPOOL_STATUS, "Query endless spool status."),
     ("ACE_ENABLE_RFID_SYNC", cmd_ACE_ENABLE_RFID_SYNC, "Enable RFID inventory sync. [INSTANCE=] optional"),
