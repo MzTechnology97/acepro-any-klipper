@@ -13,6 +13,7 @@ Integration:
 import logging
 from .config import (
     ACE_INSTANCES,
+    SENSOR_TOOLHEAD,
     SLOTS_PER_ACE,
     get_instance_from_tool,
     get_local_slot,
@@ -327,6 +328,11 @@ class EndlessSpool:
             return tool
         loaded = self.manager.state.get("ace_current_index", -1)
         if loaded is None or loaded < 0 or loaded == tool or not self._print_active():
+            return tool
+        # SV08: only a spool really at the nozzle; after a failed unload the index stays
+        # but the filament is parked in the ACE, and the user's tool must be loaded.
+        if (self.manager.state.get("ace_filament_pos") != "nozzle"
+                or self.manager.get_switch_state(SENSOR_TOOLHEAD) is not True):
             return tool
         wanted, current = self._inventory(tool), self._inventory(loaded)
         if (wanted is None or current is None or current.get("status") != "ready"

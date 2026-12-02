@@ -107,12 +107,24 @@ class TestPreferLoaded(unittest.TestCase):
     def setUp(self):
         self.manager, self.es = make_spool()
         self.manager.state.data.update(
-            {"ace_endless_spool_enabled": True, "ace_current_index": 1})
+            {"ace_endless_spool_enabled": True, "ace_current_index": 1,
+             "ace_filament_pos": "nozzle"})
+        self.manager.get_switch_state = Mock(return_value=True)
         printing(self.es)
 
     def test_identical_loaded_spool_is_used(self):
         self.assertEqual(self.es.prefer_loaded(0), 1)
         self.manager.tool_map.redirect.assert_called_once_with(0, 1)
+
+    def test_spool_not_at_the_nozzle_keeps_the_tool(self):
+        # 2026-12-02: a failed unload left T0 as current with its filament parked;
+        # the print asked for T3 and must load T3, not T0
+        self.manager.get_switch_state = Mock(return_value=False)
+        self.assertEqual(self.es.prefer_loaded(0), 0)
+        self.manager.get_switch_state = Mock(return_value=True)
+        self.manager.state.data["ace_filament_pos"] = "bowden"
+        self.assertEqual(self.es.prefer_loaded(0), 0)
+        self.manager.tool_map.redirect.assert_not_called()
 
     def test_other_colour_keeps_the_tool(self):
         ACE_INSTANCES[0].inventory[0]["color"] = [9, 9, 9]
