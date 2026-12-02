@@ -853,9 +853,17 @@ class AceInstance:
         """SV08: wait until the ACE has finished the feed assist stop (rewind, selector
         back to free) on two fresh status reports, so the extruder moves the filament
         without the ACE gripping it (tip forming). The stop wait trusts the cached
-        'ready' the ACE reports before it starts its rewind."""
+        'ready' the ACE reports before it starts its rewind. With the OpenACE live
+        snapshot (diagnostics_live_interval) the selector must also read neutral, Z0."""
         end = self.reactor.monotonic() + timeout_s
+        started = time.time()
         last, good = self._info, 0  # the cached reply may predate the stop
+
+        def selector_free():
+            snap = getattr(getattr(self, "_assist_diag", None), "snapshot", None)
+            if not isinstance(snap, dict) or "selector" not in snap:
+                return True  # shortcut: no live snapshot, the status reply alone decides
+            return snap.get("time", 0) > started and list(snap["selector"]) == [0, 0]
         while True:
             info = self._info
             if info is not last:  # every status reply replaces _info
@@ -867,12 +875,14 @@ class AceInstance:
                 free = (info.get("status") == "ready" and fa_off
                         and slot_status not in ("shifting", "unwinding", "feeding"))
                 good = good + 1 if free else 0
-                if good >= 2:
-                    return True
+            if good >= 2 and selector_free():
+                return True
             if self.reactor.monotonic() >= end:
+                snap = getattr(getattr(self, "_assist_diag", None), "snapshot", None) or {}
                 self.gcode.respond_info(
                     f"ACE[{self.instance_num}]: slot {slot_index} not confirmed released after "
-                    f"{timeout_s:.0f}s, going on")
+                    f"{timeout_s:.0f}s (status {self._info.get('status')}, selector "
+                    f"{snap.get('selector', 'unknown')}), going on")
                 return False
             self.reactor.pause(self.reactor.monotonic() + 0.1)
 
