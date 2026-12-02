@@ -319,6 +319,12 @@ class EndlessSpool:
         state = print_stats.get_status(self.reactor.monotonic()).get("state")
         return state in ("printing", "paused")
 
+    def _print_filename(self):
+        print_stats = self.printer.lookup_object("print_stats", None)
+        if print_stats is None:
+            return ""
+        return print_stats.get_status(self.reactor.monotonic()).get("filename") or ""
+
     def prefer_loaded(self, tool, gcmd=None):
         """K2 runout_start_slot: during a print, a tool whose spool is identical
         to the loaded one prints on with the loaded spool - no swap to a twin,
@@ -333,6 +339,14 @@ class EndlessSpool:
         # but the filament is parked in the ACE, and the user's tool must be loaded.
         if (self.manager.state.get("ace_filament_pos") != "nozzle"
                 or self.manager.get_switch_state(SENSOR_TOOLHEAD) is not True):
+            return tool
+        # SV08: the user's choices win - a slot picked in the spool mapping of this
+        # print, or a manual runout sequence for this group
+        tool_map = getattr(self.manager, "tool_map", None)
+        if tool_map is not None and tool_map.has_selection_for(self._print_filename()):
+            return tool
+        status = self.runout_status(tool)
+        if status and status["strategy"] == "manual_order":
             return tool
         wanted, current = self._inventory(tool), self._inventory(loaded)
         if (wanted is None or current is None or current.get("status") != "ready"
@@ -458,8 +472,13 @@ class EndlessSpool:
             others = [t for t, inv in self._ready_slots()
                       if t != source and self._identical_key(inv) == key]
             _, strategy = self._ordered([source] + others)
-            candidates = (self._ordered(others)[0] if strategy == "manual_order"
-                          else self._ordered(others, first=source)[0])
+            if strategy == "manual_order":
+                # the sequence goes on from the loaded spool, then wraps around
+                order = self.get_runout_order()
+                pos = order.index(source)
+                candidates = sorted(others, key=lambda t: (order.index(t) - pos) % len(order))
+            else:
+                candidates = self._ordered(others, first=source)[0]
         return {"loaded_slot": source, "chain": candidates,
                 "sequence": [source] + candidates, "strategy": strategy}
 

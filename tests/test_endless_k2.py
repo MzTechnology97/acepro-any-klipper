@@ -62,6 +62,13 @@ class TestRunoutOrder(unittest.TestCase):
         ACE_INSTANCES[0].inventory[2]["status"] = "empty"
         self.assertEqual(self.es.find_exact_match(1), 0)
 
+    def test_manual_sequence_goes_on_from_the_loaded_spool(self):
+        # user sequence T2 -> T0 -> T1: from T0 the next is T1, then back to T2
+        self.es.set_runout_order([2, 0, 1])
+        self.manager.state.data["ace_current_index"] = 0
+        self.assertEqual(self.es.runout_status()["chain"], [1, 2])
+        self.assertEqual(self.es.find_exact_match(0), 1)
+
     def test_command(self):
         from ace.config import INSTANCE_MANAGERS
         import ace.commands as commands
@@ -110,7 +117,19 @@ class TestPreferLoaded(unittest.TestCase):
             {"ace_endless_spool_enabled": True, "ace_current_index": 1,
              "ace_filament_pos": "nozzle"})
         self.manager.get_switch_state = Mock(return_value=True)
+        self.manager.tool_map.has_selection_for = Mock(return_value=False)
         printing(self.es)
+
+    def test_mapping_choice_wins(self):
+        self.manager.tool_map.has_selection_for = Mock(return_value=True)
+        self.assertEqual(self.es.prefer_loaded(0), 0)
+        self.manager.tool_map.redirect.assert_not_called()
+
+    def test_manual_sequence_wins(self):
+        group = [t for t, _ in self.es._ready_slots()]   # all identical in make_spool
+        self.es.set_runout_order(group)
+        self.assertEqual(self.es.prefer_loaded(0), 0)
+        self.manager.tool_map.redirect.assert_not_called()
 
     def test_identical_loaded_spool_is_used(self):
         self.assertEqual(self.es.prefer_loaded(0), 1)
