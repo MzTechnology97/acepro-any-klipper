@@ -1161,10 +1161,17 @@ class RunoutMonitor:
             # with endless spool on, an identical spool is swapped in place and
             # the file goes on - no PAUSE / RESUME. Intake transfers keep the
             # pause first (their park cuts the old piece).
+            # SV08: a spool end leaves the toolhead sensor and the ACE slot empty. If the
+            # sensor reads filament again or the slot still has some, the strand broke or
+            # the sensor flickered: a swap would push the new spool into the old one.
+            intake = self.manager.has_intake_transfer(tool_index) is True
+            still_there = not intake and (
+                self.manager.get_switch_state(SENSOR_RUNOUT) is True
+                or self.manager.slot_reads_empty(tool_index) is not True)
             pause_resume = self.printer.lookup_object("pause_resume", None)
             inline = (endless_spool_enabled and pause_resume is not None
                       and not pause_resume.is_paused
-                      and self.manager.has_intake_transfer(tool_index) is not True)
+                      and not intake and not still_there)
 
             # Step 1: PAUSE immediately
             if not inline:
@@ -1193,8 +1200,13 @@ class RunoutMonitor:
             # endless spool would find the tool still loaded. Cut it and
             # pull it back off the sensor. A slot that still reads
             # filament is a break or a jam, not a runout.
-            swap_allowed = True
-            if self.manager.has_intake_transfer(tool_index) is True:
+            swap_allowed = not still_there
+            if still_there:
+                self.gcode.respond_info(
+                    f"ACE: T{tool_index} left the toolhead sensor but its filament is still"
+                    f" there (sensor or ACE slot reads it) - broken strand or sensor glitch."
+                    f" No endless spool: check the filament path, then resume.")
+            if intake:
                 if self.manager.slot_reads_empty(tool_index) is not True:
                     swap_allowed = False
                     self.gcode.respond_info(

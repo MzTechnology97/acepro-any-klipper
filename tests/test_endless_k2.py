@@ -171,10 +171,12 @@ class TestSwapInPlace(unittest.TestCase):
     def tearDown(self):
         ACE_INSTANCES.clear()
 
-    def run_runout(self, user_paused):
+    def run_runout(self, user_paused, sensor=False, slot_empty=True):
         manager, _ = make_spool()
         manager.state.data["ace_endless_spool_enabled"] = True
         manager.has_intake_transfer = Mock(return_value=False)
+        manager.get_switch_state = Mock(return_value=sensor)
+        manager.slot_reads_empty = Mock(return_value=slot_empty)
         pause_resume = Mock(is_paused=user_paused)
         printer = Mock()
         printer.lookup_object = lambda name, default=None: (
@@ -195,6 +197,17 @@ class TestSwapInPlace(unittest.TestCase):
         mon, es = self.run_runout(user_paused=True)
         mon._pause_for_runout.assert_called_once()
         es.execute_swap.assert_called_once_with(0, 1)
+
+    def test_sensor_reads_filament_again_pauses_without_swap(self):
+        mon, es = self.run_runout(user_paused=False, sensor=True)
+        mon._pause_for_runout.assert_called_once()
+        es.execute_swap.assert_not_called()
+
+    def test_slot_still_full_pauses_without_swap(self):
+        # 2026-12-02: sensor flicker on T0 while its spool was full - the swap jammed T3
+        mon, es = self.run_runout(user_paused=False, slot_empty=False)
+        mon._pause_for_runout.assert_called_once()
+        es.execute_swap.assert_not_called()
 
 
 if __name__ == "__main__":

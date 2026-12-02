@@ -2822,13 +2822,23 @@ class AceInstance:
     # more than ACE1_ASSIST_STALL_MM of filament and the count did not move, the device dropped
     # assist: queue the same restore the driver uses after a reconnect.
     ACE1_ASSIST_STALL_MM = 300.0
+    # SV08: with OpenACE the assist is known to be armed, so a count that does not move while
+    # the extruder pushes this much means the filament itself is stuck (clogged nozzle, jam).
+    FILAMENT_STALL_MM = 150.0
+    ARMED_PHASES = ("armed_wait_buffer", "commanded_push")
 
     def _reconcile_ace1_feed_assist(self):
         slot = self._feed_assist_index
-        if isinstance(self._info.get("feed_assist"), dict):
-            self._ace1_fa_base = None
-            self._reconcile_reported_feed_assist(slot, self._info["feed_assist"])
-            return
+        fa = self._info.get("feed_assist")
+        if isinstance(fa, dict):
+            self._reconcile_reported_feed_assist(slot, fa)
+            if fa.get("phase") not in self.ARMED_PHASES:
+                self._ace1_fa_base = None
+                return
+            handoff = getattr(self.manager, "spool_handoff", None)
+            if handoff is not None and handoff.is_active():
+                self._ace1_fa_base = None   # the old tail is still being printed
+                return
         count = self._info.get("feed_assist_count")
         if count is None or self._is_slot_empty(slot):
             self._ace1_fa_base = None
@@ -2851,15 +2861,39 @@ class AceInstance:
         if base is None or base[0] != slot or base[1] != count:
             self._ace1_fa_base = (slot, count, e_pos)
             return
-        if e_pos - base[2] < self.ACE1_ASSIST_STALL_MM:
+        limit = self.FILAMENT_STALL_MM if isinstance(fa, dict) else self.ACE1_ASSIST_STALL_MM
+        if e_pos - base[2] < limit:
             return
         self._ace1_fa_base = None
+        if isinstance(fa, dict):
+            self._pause_filament_stalled(slot, e_pos - base[2])
+            return
         self.gcode.respond_info(
             f"ACE[{self.instance_num}]: feed assist on slot {slot} not working (count {count} "
             f"unchanged over {e_pos - base[2]:.0f} mm extruded) - restoring")
         self.capture_diagnostics("feed assist stalled")
         self._pending_feed_assist_restore = slot
         self._feed_assist_restore_attempts = 0
+
+    def _pause_filament_stalled(self, slot, mm):
+        tool = self.tool_offset + slot
+        msg = (f"T{tool} filament is not moving: the ACE did not push once over {mm:.0f} mm"
+               f" extruded (clogged nozzle or jammed filament)")
+        self.gcode.respond_info(f"ACE[{self.instance_num}]: {msg} - pausing")
+        self.capture_diagnostics("filament stalled")
+        pause_resume = self.printer.lookup_object("pause_resume", None)
+        if pause_resume is not None:
+            pause_resume.send_pause_command()   # stop the file now
+
+        def later(_eventtime):
+            try:
+                self.gcode.run_script("PAUSE")
+            except Exception as e:
+                self.gcode.respond_info(f"ACE: PAUSE failed: {e}")
+            notify = getattr(getattr(self.manager, "endless_spool", None), "notify", None)
+            if callable(notify):
+                notify("runout", "ACE filament stalled", f"Print paused: {msg}")
+        self.reactor.register_callback(later)
 
     # SV08: OpenACE fa_arm_status firmware reports the assist phase and why it last
     # stopped, so a drop is seen directly instead of through feed_assist_count.

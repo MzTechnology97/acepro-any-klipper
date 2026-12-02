@@ -59,6 +59,57 @@ class TestAce1Watchdog(unittest.TestCase):
         self.assertIsNone(inst._ace1_fa_base)
 
 
+class TestFilamentStall(unittest.TestCase):
+    """OpenACE: assist armed but no push while the extruder pushes -> pause."""
+
+    def make_openace(self, phase="armed_wait_buffer"):
+        inst = make()
+        inst._info["feed_assist"] = {"phase": phase, "last_stop_reason": "none"}
+        inst._reconcile_reported_feed_assist = Mock()
+        inst._pause_filament_stalled = Mock()
+        return inst
+
+    def test_stalled_filament_pauses(self):
+        inst = self.make_openace()
+        with patch("ace.instance.INSTANCE_MANAGERS", {}):
+            inst._reconcile_ace1_feed_assist()      # baseline
+            inst.e_pos = 149.0
+            inst._reconcile_ace1_feed_assist()
+            inst._pause_filament_stalled.assert_not_called()
+            inst.e_pos = 151.0
+            inst._reconcile_ace1_feed_assist()
+        inst._pause_filament_stalled.assert_called_once()
+        self.assertEqual(inst._pending_feed_assist_restore, -1)
+
+    def test_pushes_keep_it_running(self):
+        inst = self.make_openace()
+        with patch("ace.instance.INSTANCE_MANAGERS", {}):
+            inst._reconcile_ace1_feed_assist()
+            for step in range(1, 20):
+                inst.e_pos = step * 100.0
+                inst._info["feed_assist_count"] += 1
+                inst._reconcile_ace1_feed_assist()
+        inst._pause_filament_stalled.assert_not_called()
+
+    def test_assist_off_is_not_a_stall(self):
+        inst = self.make_openace(phase="off")
+        with patch("ace.instance.INSTANCE_MANAGERS", {}):
+            inst._reconcile_ace1_feed_assist()
+            inst.e_pos = 1000.0
+            inst._reconcile_ace1_feed_assist()
+        inst._pause_filament_stalled.assert_not_called()
+
+    def test_spool_handoff_suspends_the_check(self):
+        inst = self.make_openace()
+        manager = Mock()
+        manager.spool_handoff.is_active = Mock(return_value=True)
+        with patch("ace.instance.INSTANCE_MANAGERS", {0: manager}):
+            inst._reconcile_ace1_feed_assist()
+            inst.e_pos = 1000.0
+            inst._reconcile_ace1_feed_assist()
+        inst._pause_filament_stalled.assert_not_called()
+
+
 class TestStartReply(unittest.TestCase):
     """ACE1 answers start_feed_assist with code 0 even when it refuses."""
 
