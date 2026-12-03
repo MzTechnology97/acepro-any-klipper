@@ -54,6 +54,25 @@ class TestReportedAssist(unittest.TestCase):
         self.assertEqual(inst._pending_feed_assist_restore, -1)
         self.assertIn("lost the filament", inst.gcode.respond_info.call_args[0][0])
 
+    def test_stale_reason_right_after_enable_is_not_a_drop(self):
+        inst = make()
+        inst._fa_enabled_at = 100.0                  # T1 just enabled after T0's spool end
+        self.drop(inst, "presence_absent")
+        beat(inst, 3)
+        inst.gcode.respond_info.assert_not_called()
+        inst._record_stat.assert_not_called()
+        inst.reactor.monotonic.return_value = 116.0  # never armed: then it is a drop
+        beat(inst, 2)
+        inst._record_stat.assert_called_with("assist_drops")
+
+    def test_drop_after_arming_counts_at_once(self):
+        inst = make()
+        inst._fa_enabled_at = 100.0
+        beat(inst)                                   # seen armed
+        self.drop(inst, "host_silence")
+        beat(inst, 2)
+        self.assertEqual(inst._pending_feed_assist_restore, 1)
+
     def test_toolchange_is_left_alone(self):
         inst = make()
         inst._manager_toolchange_in_progress.return_value = True

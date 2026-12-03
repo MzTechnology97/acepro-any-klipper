@@ -123,6 +123,7 @@ class TestStartReply(unittest.TestCase):
         inst.protocol.feed_assist_causes_busy = Mock(return_value=ace2)
         inst.gcode = Mock()
         inst.serial_mgr = Mock()
+        inst.reactor = Mock()
         inst.wait_ready = Mock()
         inst.sent = []
         inst.send_request = lambda request, callback: inst.sent.append(callback)

@@ -788,6 +788,7 @@ class AceInstance:
     def _enable_feed_assist(self, slot_index):
         """Enable feed assist for smooth filament loading."""
         self._feed_assist_index = slot_index
+        self._fa_enabled_at = self.reactor.monotonic()  # see _reconcile_reported_feed_assist
         self._feed_assist_topology_position = self.serial_mgr.get_usb_topology_position()
 
         def callback(response):
@@ -2863,6 +2864,7 @@ class AceInstance:
     # the extruder pushes this much means the filament itself is stuck (clogged nozzle, jam).
     FILAMENT_STALL_MM = 150.0
     ARMED_PHASES = ("armed_wait_buffer", "commanded_push")
+    FA_ARMING_S = 15.0   # as _await_feed_assist_armed
 
     def _reconcile_ace1_feed_assist(self):
         slot = self._feed_assist_index
@@ -2940,8 +2942,16 @@ class AceInstance:
     # stopped, so a drop is seen directly instead of through feed_assist_count.
     def _reconcile_reported_feed_assist(self, slot, fa):
         if fa.get("phase") != "off" or self._manager_toolchange_in_progress():
+            if fa.get("phase") != "off":
+                self._fa_enabled_at = None
             self._fa_off_streak = 0
             self._fa_drop_handled = None
+            return
+        # Just enabled: the ACE still reports off, with the previous slot's stop reason
+        # (a spool handoff read T3's presence_absent as a T0 drop). Not a drop until
+        # the assist has been seen on, or the arming time is over.
+        enabled_at = getattr(self, "_fa_enabled_at", None)
+        if enabled_at is not None and self.reactor.monotonic() - enabled_at < self.FA_ARMING_S:
             return
         self._fa_off_streak = getattr(self, "_fa_off_streak", 0) + 1
         if self._fa_off_streak < 2:   # two heartbeats: not a sample taken while arming
