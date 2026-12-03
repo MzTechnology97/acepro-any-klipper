@@ -195,6 +195,12 @@ def read_ace_config(config):
     ace_config["rfid_inventory_sync_enabled"] = config.getboolean(
         "rfid_inventory_sync_enabled", True
     )
+    # Filament library file (default: ace_filaments.json next to printer.cfg),
+    # and whether a tag that matches no profile creates one
+    ace_config["filament_library_path"] = config.get("filament_library_path", "")
+    ace_config["filament_library_auto_register"] = config.getboolean(
+        "filament_library_auto_register", True
+    )
     ace_config["ace2_feed_check_length"] = config.getint(
         "ace2_feed_check_length", 110
     )

@@ -51,6 +51,8 @@ LOGIC_VAR = "ace_logic"
 LOGIC_SWITCHES = ("spool_handoff", "stall_pause", "prefer_loaded", "auto_unload", "orbiter_first")
 from .idle_assist import IdleFeedAssist
 from .moonraker_lane_sync import MoonrakerLaneSyncAdapter
+from .filament_library import (
+    FilamentLibrary, LibraryError, apply_profile, detach_profile, hex_to_rgb)
 from .tool_map import ToolMap
 from . import commands, connection_pause
 from .config import read_ace_config
@@ -65,6 +67,7 @@ from .protocol import (
 from .serial_manager import AceSerialManager
 from .version import get_driver_version
 import logging
+import os
 import re
 import serial
 import time
@@ -198,6 +201,13 @@ class AceManager:
             "register_tool_macros", True)
         self.ace_count = self.ace_config["ace_count"]
         self.purge_multiplier = float(self.ace_config.get("purge_multiplier", 1.0))
+        # K2-OpenHost style filament library (filament_library.py)
+        config_file = self.printer.get_start_args().get("config_file")
+        if not isinstance(config_file, str):
+            config_file = os.path.expanduser("~/printer_data/config/printer.cfg")
+        library_path = self.ace_config.get("filament_library_path") or os.path.join(
+            os.path.dirname(os.path.abspath(config_file)), "ace_filaments.json")
+        self.filament_library = FilamentLibrary(os.path.expanduser(library_path))
 
         if self.ace_count < 1:
             raise config.error(f"ace_count must be >= 1, got {self.ace_count}")
@@ -476,6 +486,9 @@ class AceManager:
         toolhead = self.printer.lookup_object("toolhead")
         for instance in self.instances:
             instance.toolhead = toolhead
+
+        # Library edits made outside Klipper (file manager, upload) reach the slots
+        self.reactor.register_timer(self._library_poll, self.reactor.NOW)
 
         self.gcode.respond_info(
             f"ACE: Syncing virtual pin to saved state: {self._ace_pro_enabled}"
@@ -3861,6 +3874,8 @@ class AceManager:
                 "toolchange_phase": self.toolchange_phase,
                 "toolchange_steps": list(self.toolchange_steps),
                 "box_tag_tools": self._box_tag_tools(),
+                "filaments": self.filament_library.merged(),
+                "filament_library": self.filament_library.status(),
                 **tool_numbering,
             }
         except Exception:
@@ -3881,6 +3896,75 @@ class AceManager:
                 "box_tag_tools": [],
                 **tool_numbering,
             }
+
+    # --- filament library (filament_library.py) ------------------------------
+    LIBRARY_POLL_S = 2.0
+
+    def _library_poll(self, eventtime):
+        try:
+            previous = self.filament_library.refresh()
+            if previous is not None:
+                current = self.filament_library.user
+                for fid in set(previous) | set(current):
+                    if previous.get(fid) != current.get(fid):
+                        self.library_profile_changed(
+                            fid, current.get(fid), previous.get(fid))
+        except Exception:
+            logging.exception("ACE library: poll failed")
+        return eventtime + self.LIBRARY_POLL_S
+
+    def library_profile_changed(self, fid, entry, previous):
+        """A profile was edited (entry) or deleted (None): update its slots.
+        A slot keeps its own colour (tag, or set for this spool) unless it
+        was just the profile's old colour."""
+        prev_color = hex_to_rgb((previous or {}).get("color"))
+        changed = set()
+        for instance in self.instances:
+            for inv in instance.inventory:
+                if not inv or str(inv.get("filament_id", "")).upper() != fid:
+                    continue
+                if entry is None:
+                    detach_profile(inv)
+                else:
+                    own = inv.get("color")
+                    keep = own if own and any(own[:3]) and own[:3] != prev_color else None
+                    apply_profile(inv, entry, inv.get("source") or "library", color=keep)
+                changed.add(instance.instance_num)
+        for instance_num in changed:
+            self._sync_inventory_to_persistent(instance_num)
+        return bool(changed)
+
+    def library_resolve_tag(self, instance, idx, sku, tag_material, tag_color, brand, tag_temp):
+        """Apply the profile of a freshly read tag. A tag that carries its own
+        material and matches nothing gets a new profile (source "rfid").
+        Returns the profile, or None for an unknown tag."""
+        library = self.filament_library
+        inv = instance.inventory[idx]
+        entry = library.for_sku(sku)
+        if (entry is None and sku and tag_material
+                and self.ace_config.get("filament_library_auto_register", True)):
+            try:
+                entry, _previous = library.set(sku, {
+                    "material": tag_material, "brand": brand,
+                    "name": " ".join(x for x in (brand, tag_material) if x),
+                    "target_temp": tag_temp if tag_temp and 150 <= tag_temp <= 350 else None,
+                    "rfid_codes": [sku], "source": "rfid"})
+                self.gcode.respond_info(
+                    f"ACE: nuovo profilo {entry['id']} creato dal tag ({entry['name']})")
+            except (LibraryError, OSError) as exc:
+                logging.warning("ACE library: auto-register %s: %s", sku, exc)
+                entry = None
+        if entry is None:
+            detach_profile(inv)
+            inv["source"] = "rfid"
+            if not tag_material:
+                inv["material"] = instance.DEFAULT_MATERIAL
+            self.gcode.respond_info(
+                f"ACE[{instance.instance_num}]: slot {idx}: tag {sku or '?'} sconosciuto, "
+                f"assegnalo dalla libreria filamenti")
+            return None
+        apply_profile(inv, entry, "rfid", color=tag_color)
+        return entry
 
     def _sync_supported(self):
         """An ACE runs firmware with extruder sync (OpenACE fa_sync_feed, requested)."""

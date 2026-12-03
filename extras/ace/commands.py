@@ -17,6 +17,7 @@ from . import monitor_events
 from . import print_tools
 from . import setup_tools
 from .version import get_driver_version
+from .filament_library import LibraryError, apply_profile, hex_to_rgb
 from .config import (
     ACE_INSTANCES,
     INSTANCE_MANAGERS,
@@ -776,14 +777,134 @@ def cmd_ACE_SET_SLOT(gcmd):
                     f"COLOR must be a named color ({', '.join(COLOR_NAMES.keys())}) or R,G,B format"
                 )
 
-        ace.inventory[idx] = {"status": "ready", "color": color, "material": material, "temp": temp, "rfid": False,
-                              "custom_name": custom_name}
+        old = ace.inventory[idx] or {}
+        new = {"status": "ready", "color": color, "material": material, "temp": temp, "rfid": False,
+               "custom_name": custom_name, "source": "manual"}
+        if old.get("rfid"):
+            # The spool keeps its tag: without it the next status update would
+            # read the tag again and overwrite what was typed here.
+            new.update({k: old[k] for k in TAG_FIELDS if k in old}, rfid=True)
+        ace.inventory[idx] = new
         manager = ace_get_manager(ace.instance_num)
         manager._sync_inventory_to_persistent(ace.instance_num)
         gcmd.respond_info(f"Slot {idx}: color={color}, material={material}, temp={temp}"
                           + (f", custom_name={custom_name}" if custom_name else ""))
     except Exception as e:
         raise gcmd.error(f"ACE_SET_SLOT error: {e}") from e
+
+
+TAG_FIELDS = ("sku", "brand", "icon_type", "extruder_temp", "hotbed_temp",
+              "diameter", "total", "current")
+
+# ACE_FILAMENT_SET parameter -> library field (an empty value clears it)
+FILAMENT_PARAMS = {
+    "MATERIAL": "material", "COLOR": "color", "BRAND": "brand", "NAME": "name",
+    "TEMP": "target_temp", "MIN_TEMP": "min_temp", "MAX_TEMP": "max_temp",
+    "BED_TEMP": "bed_temp", "PA": "pressure_advance", "MAX_FLOW": "max_flow",
+    "LENGTH": "nominal_length_m", "SPOOLMAN_ID": "spoolman_id",
+    "ORCA_PRESET": "orca_preset", "ORCA_ID": "orca_filament_id",
+}
+
+
+def _parse_color(gcmd, color_str):
+    """Named colour, R,G,B or #RRGGBB -> [r, g, b]."""
+    text = str(color_str or "").strip()
+    if text.upper() in COLOR_NAMES:
+        return list(COLOR_NAMES[text.upper()])
+    if text.startswith("#"):
+        rgb = hex_to_rgb(text)
+        if rgb:
+            return rgb
+    try:
+        color = [int(x) for x in text.split(",")]
+        if len(color) == 3:
+            return [max(0, min(255, c)) for c in color]
+    except ValueError:
+        pass
+    raise gcmd.error("COLOR must be a name, R,G,B or #RRGGBB")
+
+
+def _library(gcmd):
+    manager = ace_get_manager(0)
+    library = getattr(manager, "filament_library", None)
+    if library is None:
+        raise gcmd.error("Filament library not available")
+    return manager, library
+
+
+def cmd_ACE_FILAMENT_SET(gcmd):
+    """Create or update a library profile; only the given fields change."""
+    manager, library = _library(gcmd)
+    params = gcmd.get_command_parameters() or {}
+    fid = str(params.get("ID", "")).strip().upper()
+    if not fid:
+        raise gcmd.error("ID= is required")
+    current = library.get(fid)
+    values = dict(current) if current and current.get("source") != "system" else {}
+    for param, field in FILAMENT_PARAMS.items():
+        if param in params:
+            values[field] = params[param].strip()
+    for param, field in (("RFID_CODES", "rfid_codes"), ("ALIASES", "aliases")):
+        if param in params:
+            values[field] = [c for c in params[param].split(",") if c.strip()]
+    if "SOURCE" in params:
+        values["source"] = params["SOURCE"]
+    try:
+        entry, previous = library.set(fid, values)
+    except (LibraryError, OSError) as exc:
+        raise gcmd.error(f"ACE_FILAMENT_SET: {exc}")
+    manager.library_profile_changed(fid, entry, previous)
+    gcmd.respond_info(f"Profilo {fid} salvato: {entry['brand']} {entry['name']} ({entry['material']})")
+
+
+def cmd_ACE_FILAMENT_DELETE(gcmd):
+    manager, library = _library(gcmd)
+    fid = gcmd.get("ID").strip().upper()
+    previous = library.get(fid)
+    try:
+        deleted = library.delete(fid)
+    except (LibraryError, OSError) as exc:
+        raise gcmd.error(f"ACE_FILAMENT_DELETE: {exc}")
+    if not deleted:
+        raise gcmd.error(f"Profilo {fid} non trovato")
+    manager.library_profile_changed(fid, None, previous)
+    gcmd.respond_info(f"Profilo {fid} eliminato")
+
+
+def cmd_ACE_FILAMENT_RELOAD(gcmd):
+    manager, library = _library(gcmd)
+    manager._library_poll(manager.reactor.monotonic())
+    if library.error:
+        raise gcmd.error(f"Libreria danneggiata: {library.error}")
+    gcmd.respond_info(f"Libreria ricaricata: {len(library.user)} profili personali, "
+                      f"{len(library.system)} di sistema")
+
+
+def cmd_ACE_SLOT_ASSIGN(gcmd):
+    """Give a slot a library profile. COLOR= sets this spool's colour;
+    LINK_TAG=1 also links the slot's tag SKU to the profile."""
+    try:
+        ace, idx = ace_get_instance_and_slot(gcmd)
+    except Exception as e:
+        raise gcmd.error(f"ACE_SLOT_ASSIGN: {e}") from e
+    if not (0 <= idx < ace.SLOT_COUNT):
+        raise gcmd.error(f"Invalid slot {idx}")
+    manager, library = _library(gcmd)
+    fid = gcmd.get("ID").strip().upper()
+    entry = library.get(fid)
+    if entry is None:
+        raise gcmd.error(f"Profilo {fid} non trovato")
+    inv = ace.inventory[idx]
+    color = _parse_color(gcmd, gcmd.get("COLOR")) if gcmd.get("COLOR", "") else None
+    if gcmd.get_int("LINK_TAG", 0) and inv.get("sku"):
+        try:
+            entry = library.add_code(fid, inv["sku"])
+        except (LibraryError, OSError) as exc:
+            raise gcmd.error(f"ACE_SLOT_ASSIGN: {exc}")
+    apply_profile(inv, entry, "library", color=color)
+    manager._sync_inventory_to_persistent(ace.instance_num)
+    gcmd.respond_info(f"Slot T{ace.tool_offset + idx}: {entry['brand']} {entry['name']} "
+                      f"({entry['material']}, {inv.get('temp')}°C)")
 
 
 def cmd_ACE_SAVE_INVENTORY(gcmd):
@@ -2955,6 +3076,13 @@ ACE_COMMANDS = [
     ("ACE_SET_SLOT", cmd_ACE_SET_SLOT,
      "Set slot: T=<tool> or INSTANCE= INDEX=, COLOR=<name>|R,G,B MATERIAL= TEMP= or EMPTY=1"),
     ("ACE_SAVE_INVENTORY", cmd_ACE_SAVE_INVENTORY, "Save inventory. INSTANCE="),
+    ("ACE_FILAMENT_SET", cmd_ACE_FILAMENT_SET,
+     "Library profile: ID= [MATERIAL= COLOR=#RRGGBB BRAND= NAME= TEMP= MIN_TEMP= MAX_TEMP= BED_TEMP= "
+     "PA= MAX_FLOW= LENGTH= RFID_CODES=a,b ALIASES= SPOOLMAN_ID= ORCA_PRESET= ORCA_ID=]"),
+    ("ACE_FILAMENT_DELETE", cmd_ACE_FILAMENT_DELETE, "Delete a library profile: ID="),
+    ("ACE_FILAMENT_RELOAD", cmd_ACE_FILAMENT_RELOAD, "Reload the filament library file"),
+    ("ACE_SLOT_ASSIGN", cmd_ACE_SLOT_ASSIGN,
+     "Slot from a library profile: T=<tool> or INSTANCE= INDEX=, ID= [COLOR=] [LINK_TAG=1]"),
     ("ACE_START_DRYING", cmd_ACE_START_DRYING, "Start dryer. [INSTANCE=] TEMP= [DURATION=240]"),
     ("ACE_STOP_DRYING", cmd_ACE_STOP_DRYING, "Stop dryer. [INSTANCE=]"),
     ("ACE_ENABLE_FEED_ASSIST", cmd_ACE_ENABLE_FEED_ASSIST, "Enable feed assist. T=<tool> or INSTANCE= INDEX="),

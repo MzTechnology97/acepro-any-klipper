@@ -652,6 +652,17 @@ class AceInstance:
                 if current is not None:
                     inv["current"] = current
 
+                # The library profile of this SKU wins over the tag's own fields
+                # (a Bambu tag often arrives with only its SKU).
+                library = getattr(self.manager, "filament_library", None) if self.manager else None
+                if library is not None:
+                    profile = self.manager.library_resolve_tag(
+                        self, slot_idx, sku, material, rfid_color, brand,
+                        rfid_temp if have_temp_data else None)
+                    if profile is not None:
+                        rfid_temp = inv.get("temp", rfid_temp)
+                        rfid_color = inv.get("color") or rfid_color
+
                 color_str = (
                     f"RGB({rfid_color[0]},{rfid_color[1]},{rfid_color[2]})"
                     if rfid_color else "none"
@@ -2546,6 +2557,9 @@ class AceInstance:
                                     "total",
                                         "current"]:
                                     self.inventory[idx].pop(key, None)
+                                # The kept profile now describes an untagged spool
+                                if self.inventory[idx].get("source") == "rfid":
+                                    self.inventory[idx]["source"] = "library"
                                 # Clear query state
                                 self._pending_rfid_queries.discard(idx)
                                 self.gcode.respond_info(
@@ -3411,6 +3425,7 @@ class AceInstance:
                 "total",
                 "current",
                 "custom_name",  # acepro-any-klipper: slicer preset name (ACE_SET_SLOT FILAMENT_SETTINGS_ID=)
+                "filament_id", "source", "name", "orca_filament_id",  # filament library
             ]:
                 if key in inv:
                     slot_data[key] = inv[key]
