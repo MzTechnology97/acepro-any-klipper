@@ -880,7 +880,10 @@ class AceInstance:
             snap = getattr(getattr(self, "_assist_diag", None), "snapshot", None)
             if not isinstance(snap, dict) or "selector" not in snap:
                 return True  # shortcut: no live snapshot, the status reply alone decides
-            return snap.get("time", 0) > started and list(snap["selector"]) == [0, 0]
+            # the selector reaches Z0 before the cleanup rewind: assist_stop_complete
+            # (when the firmware reports it) covers the rewind too
+            return (snap.get("time", 0) > started and list(snap["selector"]) == [0, 0]
+                    and snap.get("assist_stop_complete") is not False)
         while True:
             info = self._info
             if info is not last:  # every status reply replaces _info

@@ -13,8 +13,8 @@ def status(state="ready", slot="ready", phase="off"):
             "slots": [{"status": "ready"}, {"status": slot}, {"status": "ready"}, {"status": "ready"}]}
 
 
-def snap(selector, fresh=True):
-    return {"selector": selector, "time": time.time() + (100 if fresh else -100)}
+def snap(selector, fresh=True, **extra):
+    return dict({"selector": selector, "time": time.time() + (100 if fresh else -100)}, **extra)
 
 
 def run(replies, timeout_s=10.0, snaps=None):
@@ -71,6 +71,14 @@ class TestSelector(unittest.TestCase):
     def test_stale_neutral_snapshot_does_not_count(self):
         ok, _, _ = run([status() for _ in range(10)], timeout_s=4.0, snaps=[snap([0, 0], fresh=False)] * 10)
         self.assertFalse(ok)
+
+    def test_waits_for_the_rewind_after_neutral(self):
+        # selector already in Z0 while the cleanup rewind runs
+        ok, t, _ = run([status() for _ in range(10)],
+                       snaps=[snap([0, 0], fresh=False), snap([0, 0], assist_stop_complete=False),
+                              snap([0, 0], assist_stop_complete=False), snap([0, 0], assist_stop_complete=True)])
+        self.assertTrue(ok)
+        self.assertGreaterEqual(t, 3.0)
 
 
 if __name__ == "__main__":
