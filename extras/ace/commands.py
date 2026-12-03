@@ -1780,7 +1780,8 @@ def _rfid_refusal_text(response):
     loaded = r.get("skipped_loaded_mask") or 0
     if loaded:
         slots = ", ".join(str(i) for i in range(4) if loaded & (1 << i))
-        return f"percorso condiviso occupato (slot caricato: {slots}): scarica il filamento e riprova"
+        # Jobs2e: skipped_loaded_mask = assist owner (older firmware: loaded slot)
+        return f"assistenza all'alimentazione attiva o percorso occupato (slot {slots}): fermala e riprova"
     return "ACE occupato o condizioni non sicure: riprova a ACE fermo"
 
 

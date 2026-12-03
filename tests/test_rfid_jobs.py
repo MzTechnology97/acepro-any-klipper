@@ -226,7 +226,7 @@ class RfidJobs2Tests(RfidJobsTests):
     def test_refusal_messages(self):
         busy = dict(available=True, blocked_mask=1, position_uncertain_mask=15, skipped_loaded_mask=0)
         self.assertIn("ACE occupato", commands._rfid_refusal_text(dict(code=3, result=busy)))
-        self.assertIn("slot caricato: 3", commands._rfid_refusal_text(
+        self.assertIn("(slot 3)", commands._rfid_refusal_text(
             dict(code=3, result=dict(busy, blocked_mask=7, skipped_loaded_mask=8))))
         self.assertIn("non disponibile", commands._rfid_refusal_text(dict(code=2, result=dict(available=False))))
         self.assertIsNone(commands._rfid_refusal_text(dict(code=0, result=busy)))
