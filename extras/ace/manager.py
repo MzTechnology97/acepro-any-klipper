@@ -3948,7 +3948,7 @@ class AceManager:
                     detach_profile(inv)
                 else:
                     own = inv.get("color")
-                    keep = own if own and any(own[:3]) and own[:3] != prev_color else None
+                    keep = own if own and list(own[:3]) != prev_color else None
                     apply_profile(inv, entry, inv.get("source") or "library", color=keep)
                 changed.add(instance.instance_num)
         for instance_num in changed:
@@ -3984,7 +3984,8 @@ class AceManager:
                 f"ACE[{instance.instance_num}]: slot {idx}: tag {sku or '?'} sconosciuto, "
                 f"assegnalo dalla libreria filamenti")
             return None
-        apply_profile(inv, entry, "rfid", color=tag_color)
+        # a black tag colour means the tag has none (partial reads): use the profile's
+        apply_profile(inv, entry, "rfid", color=tag_color if tag_color and any(tag_color[:3]) else None)
         return entry
 
     def _sync_supported(self):

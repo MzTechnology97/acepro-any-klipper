@@ -76,12 +76,14 @@ class TestApplyProfile(unittest.TestCase):
                  "color": "#00FF00", "orca_preset": "Generic PLA @System", "orca_filament_id": "X",
                  "bed_temp": None}
         inv = {"sku": "A00-P0", "rfid": True, "color": [0, 0, 0]}
-        apply_profile(inv, entry, "rfid", color=[0, 0, 0])
-        self.assertEqual(inv["color"], [0, 255, 0])        # black tag colour = unknown
+        apply_profile(inv, entry, "rfid")
+        self.assertEqual(inv["color"], [0, 255, 0])        # no colour given: the profile's
         self.assertEqual((inv["sku"], inv["rfid"], inv["temp"]), ("A00-P0", True, 215))
         self.assertEqual(inv["custom_name"], "Generic PLA @System")
         apply_profile(inv, entry, "library", color=[10, 20, 30])
         self.assertEqual(inv["color"], [10, 20, 30])
+        apply_profile(inv, entry, "library", color=[0, 0, 0])   # a black spool stays black
+        self.assertEqual(inv["color"], [0, 0, 0])
 
 
 def make_manager(lib, inventories):

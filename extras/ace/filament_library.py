@@ -351,7 +351,7 @@ class FilamentLibrary:
 
 def apply_profile(inv, entry, source, color=None):
     """Copy a profile into a slot inventory dict, keeping its tag fields.
-    Colour: the given one (tag or user), else the profile's, else the slot's."""
+    Colour: the given one (black included), else the profile's, else the slot's."""
     inv["filament_id"] = entry["id"]
     inv["source"] = source
     inv["material"] = entry["material"]
@@ -363,7 +363,7 @@ def apply_profile(inv, entry, source, color=None):
     # custom_name goes to OrcaSlicer as filament_settings_id (lane_data)
     inv["custom_name"] = entry.get("orca_preset") or ""
     inv["orca_filament_id"] = entry.get("orca_filament_id") or ""
-    if color and any(c > 0 for c in color[:3]):
+    if color:
         inv["color"] = [int(c) for c in color[:3]]
     elif entry.get("color"):
         inv["color"] = hex_to_rgb(entry["color"])
