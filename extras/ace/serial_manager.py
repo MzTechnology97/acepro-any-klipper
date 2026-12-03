@@ -35,6 +35,9 @@ from .protocol_ace1 import AceJsonProtocolAdapter
 _CONNECTED_PORTS = {}
 _CONNECTED_PORTS_LOCK = threading.Lock()
 
+# OpenACE fa_operation_seq: replies to these carry op_seq when the request is accepted
+OP_SEQ_METHODS = ("start_feed_assist", "stop_feed_assist", "feed_filament", "unwind_filament")
+
 
 class AceSerialManager:
     """Manages serial communication with a single ACE Pro unit."""
@@ -102,6 +105,7 @@ class AceSerialManager:
         self._request_id = 1
         self._callback_map = {}
         self.inflight = {}
+        self._op_methods = {}  # rid -> method, for the OpenACE op_seq ticket log
 
         self._hp_queue = queue.Queue(maxsize=self.QUEUE_MAXSIZE)
         self._queue = queue.Queue(maxsize=self.QUEUE_MAXSIZE)
@@ -1144,6 +1148,7 @@ class AceSerialManager:
         with self._lock:
             self._callback_map.clear()
             self.inflight.clear()
+            self._op_methods.clear()
 
     def _clear_queue(self, q):
         """Remove all items from queue."""
@@ -1179,6 +1184,7 @@ class AceSerialManager:
         with self._lock:
             for rid in list(self.inflight):
                 self.inflight.pop(rid, None)
+                self._op_methods.pop(rid, None)
                 cb = self._callback_map.pop(rid, None)
                 if cb:
                     try:
@@ -1284,6 +1290,12 @@ class AceSerialManager:
                 cb = self._callback_map.pop(rid, None)
                 if cb:
                     self.inflight.pop(rid, None)
+            method = self._op_methods.pop(rid, None)
+
+        if method is not None:
+            # OpenACE fa_operation_seq: the ticket of an accepted motion request (none if refused)
+            logging.info(f"ACE[{self.instance_num}]: {method} op_seq={response.get('op_seq')}"
+                         f" code={response.get('code')} msg={response.get('msg')}")
 
         if cb is not None:
             now = self.reactor.monotonic()
@@ -1476,6 +1488,7 @@ class AceSerialManager:
                         )
                         # Track timeout for communication health supervision
                         self._track_comm_timeout()
+                        self._op_methods.pop(rid, None)
                         cb = self._callback_map.pop(rid, None)
                         if cb:
                             try:
@@ -1505,6 +1518,8 @@ class AceSerialManager:
                     req['id'] = rid
                     self._callback_map[rid] = cb
                     self.inflight[rid] = now
+                    if req.get('method') in OP_SEQ_METHODS:
+                        self._op_methods[rid] = req['method']
 
                 self._send_frame(req)
         except Exception as e:
