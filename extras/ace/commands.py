@@ -810,7 +810,8 @@ def _parse_color(gcmd, color_str):
     text = str(color_str or "").strip()
     if text.upper() in COLOR_NAMES:
         return list(COLOR_NAMES[text.upper()])
-    if text.startswith("#"):
+    # Klipper reads an unquoted "#" as a comment: RRGGBB comes without it
+    if len(text.lstrip("#")) == 6 and "," not in text:
         rgb = hex_to_rgb(text)
         if rgb:
             return rgb
@@ -820,7 +821,7 @@ def _parse_color(gcmd, color_str):
             return [max(0, min(255, c)) for c in color]
     except ValueError:
         pass
-    raise gcmd.error("COLOR must be a name, R,G,B or #RRGGBB")
+    raise gcmd.error("COLOR must be a name, R,G,B or RRGGBB")
 
 
 def _library(gcmd):
@@ -843,6 +844,8 @@ def cmd_ACE_FILAMENT_SET(gcmd):
     for param, field in FILAMENT_PARAMS.items():
         if param in params:
             values[field] = params[param].strip()
+    if values.get("color") and not values["color"].startswith("#"):
+        values["color"] = "#" + values["color"]   # RRGGBB: "#" would start a comment
     for param, field in (("RFID_CODES", "rfid_codes"), ("ALIASES", "aliases")):
         if param in params:
             values[field] = [c for c in params[param].split(",") if c.strip()]
@@ -3096,7 +3099,7 @@ ACE_COMMANDS = [
      "Set slot: T=<tool> or INSTANCE= INDEX=, COLOR=<name>|R,G,B MATERIAL= TEMP= or EMPTY=1"),
     ("ACE_SAVE_INVENTORY", cmd_ACE_SAVE_INVENTORY, "Save inventory. INSTANCE="),
     ("ACE_FILAMENT_SET", cmd_ACE_FILAMENT_SET,
-     "Library profile: ID= [MATERIAL= COLOR=#RRGGBB BRAND= NAME= TEMP= MIN_TEMP= MAX_TEMP= BED_TEMP= "
+     "Library profile: ID= [MATERIAL= COLOR=RRGGBB BRAND= NAME= TEMP= MIN_TEMP= MAX_TEMP= BED_TEMP= "
      "PA= MAX_FLOW= LENGTH= RFID_CODES=a,b ALIASES= SPOOLMAN_ID= ORCA_ID=]"),
     ("ACE_FILAMENT_DELETE", cmd_ACE_FILAMENT_DELETE, "Delete a library profile: ID="),
     ("ACE_FILAMENT_ORCA_ID", cmd_ACE_FILAMENT_ORCA_ID,

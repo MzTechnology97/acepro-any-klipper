@@ -161,7 +161,7 @@ class TestCommands(LibraryCase):
     def test_set_assign_and_link_tag(self):
         inst, m = self.setup_slot({"sku": "A00-P0", "rfid": True, "color": [0, 0, 0]})
         ace.commands.cmd_ACE_FILAMENT_SET(self.gcmd(
-            {"ID": "beige", "MATERIAL": "PLA", "NAME": "PLA Basic Beige", "TEMP": "215", "COLOR": "#F5DEB3"}))
+            {"ID": "beige", "MATERIAL": "PLA", "NAME": "PLA Basic Beige", "TEMP": "215", "COLOR": "F5DEB3"}))
         with patch("ace.commands.ace_get_instance_and_slot", return_value=(inst, 0)):
             ace.commands.cmd_ACE_SLOT_ASSIGN(self.gcmd({"T": "0", "ID": "BEIGE", "LINK_TAG": "1"}))
         inv = inst.inventory[0]
