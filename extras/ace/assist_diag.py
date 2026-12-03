@@ -52,6 +52,10 @@ EVENT_NAMES = {
     # 45 aux = 1 acquire / 0 hand back, 46 aux = limit reason
     43: "sync_start", 44: "sync_stop", 45: "sync_handoff", 46: "sync_limit_changed",
     47: "loaded_slot_absence_released",   # fa_loaded_runout_release, aux = slot
+    # fa_preload_debounce (Preload1a): mode 3 auto-preload presence guard
+    48: "preload_absence_started", 49: "preload_presence_recovered",
+    50: "preload_absence_confirmed",
+    51: "auto_preload_suppressed_detail",  # aux = reason << 4 | slot
 }
 HALL_DECISIONS = ("not evaluated", "no demand", "demand")
 RESET_FLAGS = ((26, "external_pin"), (27, "power"), (28, "software"),
