@@ -207,6 +207,7 @@ class AceInstance:
         self._dryer_temperature = 0
         self._dryer_duration = 0
         self._pending_rfid_queries = set()  # Track slots with in-flight RFID queries
+        self._rfid_recheck_slots = set()  # inserted spools waiting for a tag re-query
         self.status_failure_threshold = max(
             1,
             int(ace_config.get("status_failure_threshold", 4)),
@@ -562,7 +563,8 @@ class AceInstance:
             if rfid_state != RFID_STATE_IDENTIFIED:
                 logging.info(
                     f"ACE[{self.instance_num}]: Slot {slot_idx} - No RFID tag (rfid={rfid_state}), "
-                    f"skipping inventory update to preserve manual data"
+                    f"skipping inventory update to preserve manual data; "
+                    f"rfid_diag={result.get('rfid_diag')}"
                 )
                 return
 
@@ -620,6 +622,8 @@ class AceInstance:
 
             if 0 <= slot_idx < self.SLOT_COUNT:
                 inv = self.inventory[slot_idx]
+                inv["rfid"] = True   # also when the read came from a re-query
+                logging.info(f"ACE[{self.instance_num}]: Slot {slot_idx} rfid_diag={result.get('rfid_diag')}")
 
                 if material:
                     inv["material"] = material
@@ -2306,6 +2310,36 @@ class AceInstance:
                 pass
             raise
 
+    RFID_RECHECK_DELAY_S = 2.0
+    RFID_RECHECK_MAX_TRIES = 30  # x RFID_RECHECK_DELAY_S while the ACE is still preloading
+
+    def _schedule_rfid_recheck(self, slot_idx):
+        """Once the ACE is idle after an insertion, ask get_filament_info for the
+        tag: the status may never flag a tag read late, and the old profile
+        would then stay on the new spool."""
+        if slot_idx in self._rfid_recheck_slots:
+            return
+        self._rfid_recheck_slots.add(slot_idx)
+        tries = {"n": 0}
+
+        def check(eventtime):
+            inv = self.inventory[slot_idx]
+            if (inv.get("status") != "ready" or inv.get("rfid")
+                    or not self.rfid_inventory_sync_enabled):
+                self._rfid_recheck_slots.discard(slot_idx)
+                return self.reactor.NEVER
+            slots = self._info.get("slots") or []
+            slot_status = slots[slot_idx].get("status") if slot_idx < len(slots) else None
+            tries["n"] += 1
+            if ((self._info.get("status") != "ready" or slot_status != "ready")
+                    and tries["n"] < self.RFID_RECHECK_MAX_TRIES):
+                return eventtime + self.RFID_RECHECK_DELAY_S
+            self._rfid_recheck_slots.discard(slot_idx)
+            self._query_rfid_full_data(slot_idx)
+            return self.reactor.NEVER
+
+        self.reactor.register_timer(check, self.reactor.monotonic() + self.RFID_RECHECK_DELAY_S)
+
     def _query_rfid_full_data(self, slot_idx):
         """
         Query full RFID tag data via get_filament_info.
@@ -2572,6 +2606,10 @@ class AceInstance:
                                     f"ACE[{self.instance_num}]: Slot {idx} auto-restored: "
                                     f"empty → ready (material={saved_material})"
                                 )
+                            # A new spool: if its tag is read only after the preload, it
+                            # must still replace the previous spool's profile.
+                            if self.rfid_inventory_sync_enabled and rfid_state != RFID_STATE_IDENTIFIED:
+                                self._schedule_rfid_recheck(idx)
 
                         elif (
                             old_status == AceSlotStateMachineState.READY.value

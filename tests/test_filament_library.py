@@ -228,5 +228,38 @@ class TestRfidSyncSwitch(unittest.TestCase):
         inst._query_rfid_full_data.assert_called_once_with(0)
 
 
+class TestRfidRecheck(unittest.TestCase):
+    """A tag read only after the preload still replaces the old profile."""
+
+    def make_instance(self):
+        from ace.instance import AceInstance
+        inst = AceInstance.__new__(AceInstance)
+        inst.inventory = [{"status": "ready", "rfid": False, "material": "PLA", "color": [0, 0, 0]}]
+        inst.rfid_inventory_sync_enabled = True
+        inst._rfid_recheck_slots = set()
+        inst._info = {"status": "busy", "slots": [{"status": "preload"}]}
+        inst.reactor = Mock(NEVER=-1)
+        inst.reactor.monotonic.return_value = 0.0
+        inst._query_rfid_full_data = Mock()
+        return inst
+
+    def test_queries_once_the_ace_is_idle(self):
+        inst = self.make_instance()
+        inst._schedule_rfid_recheck(0)
+        check = inst.reactor.register_timer.call_args[0][0]
+        self.assertEqual(check(2.0), 2.0 + inst.RFID_RECHECK_DELAY_S)   # still preloading
+        inst._query_rfid_full_data.assert_not_called()
+        inst._info = {"status": "ready", "slots": [{"status": "ready"}]}
+        self.assertEqual(check(4.0), -1)
+        inst._query_rfid_full_data.assert_called_once_with(0)
+
+    def test_skips_when_the_tag_was_already_read(self):
+        inst = self.make_instance()
+        inst._schedule_rfid_recheck(0)
+        inst.inventory[0]["rfid"] = True
+        inst.reactor.register_timer.call_args[0][0](2.0)
+        inst._query_rfid_full_data.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
