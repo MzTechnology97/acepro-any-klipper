@@ -56,6 +56,7 @@ EVENT_NAMES = {
     48: "preload_absence_started", 49: "preload_presence_recovered",
     50: "preload_absence_confirmed",
     51: "auto_preload_suppressed_detail",  # aux = reason << 4 | slot
+    52: "preload_initial_reverse_skipped",  # Preload1b, fa_preload_no_initial_reverse
 }
 HALL_DECISIONS = ("not evaluated", "no demand", "demand")
 RESET_FLAGS = ((26, "external_pin"), (27, "power"), (28, "software"),
