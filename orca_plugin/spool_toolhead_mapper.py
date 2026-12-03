@@ -5,7 +5,7 @@
 # name = "Spool and Toolhead Mapper"
 # description = "One plugin for two printers: ACE Pro (acepro-any-klipper) and WonderMaker ZR Ultra-S toolheads. It asks the printer which one it is, shows the spools or toolheads in a panel, and writes the choice into the G-code (ACE_SET_TOOL_MAP or WM_SET_TOOL_MAP)."
 # author = "ducati1198"
-# version = "0.7.2"
+# version = "0.8.0"
 # ///
 """Spool and Toolhead Mapper for OrcaSlicer 2.5.
 
@@ -22,7 +22,13 @@ A WonderMaker printer that also has an ACE Pro (both exist) is a "wm" printer: W
 there. To force one side, set printer_kind to "wm" or "ace" in Plugins > Spool and Toolhead Mapper > Config
 (default "auto").
 
-Two capabilities:
+Three capabilities:
+
+* "ACE Pro Spools" (printer agent, ACE Pro only, OrcaSlicer builds with printer agents): select it in the printer
+  preset (Printer Agent) with the Moonraker address host:7125 as print host. Every ACE slot is published as an AMS
+  tray carrying the printer's OrcaSlicer filament_id (ace_instance_<n>.slots[].orca_filament_id), so filament Sync
+  selects each slot's exact preset. With Orca's "Use printer agents" option on, the print dialog's slot choice is
+  sent as ACE_SET_TOOL_MAP before the print starts.
 
 * "Spools and Toolheads" (Script): docks a panel beside the 3D view listing every project filament with a dropdown
   of the printer's live spools or toolheads. "Auto" picks the best one (same material, closest colour, each used
@@ -40,10 +46,13 @@ Two capabilities:
   This step never opens UI (Orca forbids UI calls from slicing hooks); it uses the panel's choices, else
   auto-matches against what it can read from the printer.
 """
+import http.client
 import json
 import os
 import re
+import threading
 import time
+import uuid
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -478,6 +487,258 @@ def describe(mapping, filaments, spools, kind="ace"):
         label = (f"Toolhead {b + 1}" if kind == "wm" else f"T{b}") + (f" {sp['material']}" if sp and sp["material"] else "")
         parts.append(f"T{a}->{label}" if a != b else f"T{a} as sliced")
     return ", ".join(parts) if parts else "no filaments"
+
+
+# --------------------------------------------------------------------------------------
+# Printer agent helpers (ACE Pro only). Ported from K2-OpenHost's k2_openhost_cfs.py: every ACE slot is
+# published as an AMS tray whose tray_info_idx is the slot's OrcaSlicer filament_id, so Orca's filament
+# Sync selects that exact preset instead of "Generic <material>".
+# --------------------------------------------------------------------------------------
+
+PLUGIN_VERSION = "0.8.0"
+AGENT_ID = "acepro_spools"
+AGENT_NAME = "ACE Pro Spools"
+AGENT_DEFAULTS = {"poll_interval_s": 2.0, "model_id": "", "use_slot_map": True}
+AGENT_STATUS_OBJECTS = ["print_stats", "virtual_sdcard", "extruder", "heater_bed", "fan", "toolhead"]
+FULL_PUSH_EVERY_S = 30.0
+PLACEHOLDER_KEYS = ("", "88888888")   # what OrcaSlicer itself puts in an empty API key field
+# Network status codes (slic3r/Utils/bambu_networking.hpp) and PrintingStage values for update_fn.
+SUCCESS, ERR_INVALID_HANDLE, ERR_FILE_NOT_EXIST, ERR_CANCELED = 0, -1, -14, -18
+ERR_UPLOAD_FAILED, ERR_START_FAILED, CONNECT_OK = -4020, -4030, 0
+STAGE_CREATE, STAGE_UPLOAD, STAGE_SENDING, STAGE_FINISHED, STAGE_ERROR = 0, 1, 3, 6, 7
+
+
+def normalize_color(value):
+    """'#B1BEC6' -> 'B1BEC6FF' (the AMS tray colour format)."""
+    text = str(value or "").strip().lstrip("#").upper()
+    if len(text) in (6, 8) and all(c in "0123456789ABCDEF" for c in text):
+        return text if len(text) == 8 else text + "FF"
+    return "00000000"
+
+
+def tray_info_idx(spool):
+    """The filament_id OrcaSlicer matches the slot with.
+
+    The printer's own id when it has one (the library profile's preset, else the material's generic preset).
+    Otherwise an id no preset has, so OrcaSlicer falls back to its "Generic <material>" preset; an empty id
+    would make it an unknown filament."""
+    orca_id = str(spool.get("orca_filament_id") or "").strip()
+    if orca_id:
+        return orca_id
+    return "ACE_" + str(spool.get("material") or "UNKNOWN").strip().upper()
+
+
+def build_ams(spools):
+    """The AMS block of a push_status message from spools_from_status().
+
+    Every ACE is one 4-tray unit with ams_id = ACE unit, so the tray index ams_id * 4 + slot."""
+    spools = spools or []
+    by_tray = {(s["unit"], s["slot"]): s for s in spools}
+    units, ams_bits, tray_bits = [], 0, 0
+    for unit in sorted({s["unit"] for s in spools}):
+        ams_bits |= 1 << unit
+        trays = []
+        for slot in range(SLOTS_PER_ACE):
+            spool = by_tray.get((unit, slot)) or {}
+            tray = {"id": str(slot), "tag_uid": "0000000000000000"}
+            material = str(spool.get("material") or "").strip()
+            if spool.get("ready") and material:
+                tray_bits |= 1 << (unit * SLOTS_PER_ACE + slot)
+                tray.update({
+                    "tray_info_idx": tray_info_idx(spool),
+                    "tray_type": material,
+                    "tray_color": normalize_color(spool.get("colour")),
+                    "tray_sub_brands": str(spool.get("name") or material),
+                })
+                temp = spool.get("temp")
+                if isinstance(temp, (int, float)) and temp > 0:
+                    tray["nozzle_temp_min"] = tray["nozzle_temp_max"] = str(int(temp))
+            else:
+                tray.update({"tray_info_idx": "", "tray_type": "", "tray_color": "00000000",
+                             "tray_slot_placeholder": "1"})
+            trays.append(tray)
+        units.append({"id": str(unit), "info": "0002", "tray": trays})
+    return {"ams": units, "ams_exist_bits": "%X" % ams_bits, "tray_exist_bits": "%X" % tray_bits}
+
+
+def moonraker_state(state):
+    return {"printing": "RUNNING", "paused": "PAUSE", "complete": "FINISH",
+            "cancelled": "FINISH", "error": "FAILED"}.get(state or "", "IDLE")
+
+
+def build_status(status, model_id="", ams=None, sequence_id=0):
+    """A push_status message from a Moonraker objects query.
+
+    OrcaSlicer logs an error for a "print" message without sequence_id, so one is always sent. model_id goes out
+    once per connection (the caller passes "" afterwards): OrcaSlicer keeps printer_type."""
+    stats = status.get("print_stats") or {}
+    state = stats.get("state")
+    print_ = {
+        "command": "push_status", "msg": 0, "support_mqtt_alive": True,
+        "sequence_id": str(sequence_id),
+        "gcode_state": moonraker_state(state),
+        "mc_print_stage": {"printing": 1, "paused": 2, "complete": 3, "error": 4}.get(state, 0),
+        "mc_print_error_code": 0, "print_error": 0,
+        "nozzle_temp_range": [100, 370], "bed_temp_range": [0, 120],
+        "support_send_to_sd": True, "support_bed_leveling": 1,
+        "sdcard": True,
+    }
+    if model_id:
+        print_["printer_type"] = model_id
+    homed = str((status.get("toolhead") or {}).get("homed_axes") or "").upper()
+    print_["home_flag"] = (("X" in homed) * 1) | (("Y" in homed) * 2) | (("Z" in homed) * 4)
+    for key, name in (("extruder", "nozzle"), ("heater_bed", "bed")):
+        heater = status.get(key) or {}
+        if isinstance(heater.get("temperature"), (int, float)):
+            print_[name + "_temper"] = float(heater["temperature"])
+        if isinstance(heater.get("target"), (int, float)):
+            print_[name + "_target_temper"] = float(heater["target"])
+    fan = status.get("fan") or {}
+    if isinstance(fan.get("speed"), (int, float)):
+        print_["fan_gear"] = max(0, min(255, int(fan["speed"] * 255 + 0.5)))
+    if stats.get("filename"):
+        print_["subtask_name"] = print_["gcode_file"] = stats["filename"]
+    progress = (status.get("virtual_sdcard") or {}).get("progress")
+    if isinstance(progress, (int, float)) and progress >= 0:
+        print_["mc_percent"] = max(0, min(100, int(progress * 100 + 0.5)))
+    total, elapsed = stats.get("total_duration"), stats.get("print_duration")
+    if isinstance(total, (int, float)) and isinstance(elapsed, (int, float)) and total > 0:
+        print_["mc_remaining_time"] = max(0, int((total - elapsed) / 60))
+    if ams is not None:
+        print_["ams"] = ams
+    return {"print": print_, "t_utc": int(time.time() * 1000)}
+
+
+def parse_slot_map(ams_mapping, ams_mapping2="", trays=()):
+    """{Orca filament (G-code tool) -> AMS tray} from the print dialog.
+
+    ams_mapping lists one tray per project filament: ams_id * 4 + slot_id, or -1 for a filament the plate does
+    not use; ams_mapping2 has the same as {"ams_id", "slot_id"} pairs. Trays that are not ACE slots (external
+    spool 254/255) are dropped."""
+    valid = set(trays)
+
+    def accept(tool, tray, out):
+        if isinstance(tray, int) and tray >= 0 and (not valid or tray in valid):
+            out[tool] = tray
+
+    mapping = {}
+    try:
+        values = json.loads(ams_mapping) if ams_mapping else []
+    except (TypeError, ValueError):
+        values = []
+    if isinstance(values, list):
+        for tool, value in enumerate(values):
+            try:
+                accept(tool, int(value), mapping)
+            except (TypeError, ValueError):
+                continue
+    if mapping:
+        return mapping
+    try:
+        pairs = json.loads(ams_mapping2) if ams_mapping2 else []
+    except (TypeError, ValueError):
+        pairs = []
+    if isinstance(pairs, list):
+        for tool, pair in enumerate(pairs):
+            if not isinstance(pair, dict):
+                continue
+            try:
+                ams_id, slot_id = int(pair.get("ams_id")), int(pair.get("slot_id"))
+            except (TypeError, ValueError):
+                continue
+            if 0 <= ams_id < 64 and 0 <= slot_id < SLOTS_PER_ACE:
+                accept(tool, ams_id * SLOTS_PER_ACE + slot_id, mapping)
+    return mapping
+
+
+def dialog_tool_map(ams_mapping, ams_mapping2, spools):
+    """{G-code tool -> ACE tool} from the print dialog's tray choice."""
+    tools = {s["unit"] * SLOTS_PER_ACE + s["slot"]: s["tool"] for s in spools or []}
+    return {tool: tools[tray] for tool, tray in parse_slot_map(ams_mapping, ams_mapping2, tools).items()}
+
+
+def tool_map_script(filename, mapping, used_tools):
+    """The ACE_SET_TOOL_MAP line sent before the print starts, and an error when the map is short.
+
+    No KEEP_EXISTING: the print dialog's choice is the newest one and wins over the line the G-code step wrote
+    into the file (that line has KEEP_EXISTING=1, so it keeps this map when the file names match)."""
+    missing = sorted(set(used_tools) - set(mapping))
+    if missing:
+        return None, "OrcaSlicer did not map %s to an ACE slot" % ", ".join("T%d" % t for t in missing)
+    pairs = ",".join("%d:%d" % (t, mapping[t]) for t in sorted(used_tools))
+    return "ACE_SET_TOOL_MAP MAP=%s FILE=%s" % (pairs, gcode_param(filename)), None
+
+
+def safe_filename(name):
+    base = os.path.basename(str(name or "").replace("\\", "/")) or "orca_print.gcode"
+    base = "".join(c if c.isalnum() or c in " ._-()+@" else "_" for c in base).strip()
+    if not base.lower().endswith(".gcode"):
+        base += ".gcode"
+    return base
+
+
+def agent_base(host, port="", use_ssl=False):
+    """Moonraker base URL from the agent's connect parameters (host may already carry the port)."""
+    host = str(host or "").strip()
+    if not host:
+        return ""
+    if "://" not in host:
+        host = ("https://" if use_ssl else "http://") + host
+    if str(port or "").isdigit() and urllib.parse.urlsplit(host).port is None:
+        host = host.rstrip("/") + ":" + str(port)
+    return moonraker_base(host)
+
+
+def _http_post(url, body, api_key="", timeout=DEFAULT_TIMEOUT_S):
+    headers = {"Accept": "application/json", "Content-Type": "application/json"}
+    if api_key:
+        headers["X-Api-Key"] = api_key
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read().decode("utf-8", errors="replace")
+
+
+def upload_gcode(base, path, filename, api_key="", progress=None, cancelled=None):
+    """Stream path to Moonraker's gcodes folder. False when cancelled; raises on errors."""
+    url = urllib.parse.urlsplit(base)
+    conn_class = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
+    boundary = "----acepro" + uuid.uuid4().hex
+    head = ("--%s\r\nContent-Disposition: form-data; name=\"root\"\r\n\r\ngcodes\r\n"
+            "--%s\r\nContent-Disposition: form-data; name=\"file\"; filename=\"%s\"\r\n"
+            "Content-Type: application/octet-stream\r\n\r\n" % (boundary, boundary, filename)).encode()
+    tail = ("\r\n--%s--\r\n" % boundary).encode()
+    size = os.path.getsize(path)
+    conn = conn_class(url.hostname, url.port, timeout=300.0)
+    try:
+        conn.putrequest("POST", (url.path.rstrip("/") or "") + "/server/files/upload")
+        headers = {"Content-Type": "multipart/form-data; boundary=" + boundary,
+                   "Content-Length": str(len(head) + size + len(tail))}
+        if api_key:
+            headers["X-Api-Key"] = api_key
+        for key, value in headers.items():
+            conn.putheader(key, value)
+        conn.endheaders()
+        conn.send(head)
+        sent = 0
+        with open(path, "rb") as handle:
+            while True:
+                if cancelled is not None and cancelled():
+                    return False
+                chunk = handle.read(256 * 1024)
+                if not chunk:
+                    break
+                conn.send(chunk)
+                sent += len(chunk)
+                if progress is not None and size:
+                    progress(int(sent * 100 / size))
+        conn.send(tail)
+        resp = conn.getresponse()
+        resp.read()
+        if resp.status not in (200, 201):
+            raise RuntimeError("upload HTTP %d" % resp.status)
+        return True
+    finally:
+        conn.close()
 
 
 # --------------------------------------------------------------------------------------
@@ -1265,11 +1526,411 @@ class SpoolToolheadMap(orca.slicing.SlicingPipelineCapabilityBase):
         return orca.ExecutionResult.success("Spool and Toolhead Map: " + STATE["last_written"] + extra)
 
 
+# --------------------------------------------------------------------------------------
+# Printer agent (ACE Pro). Same API as K2-OpenHost's K2OpenHostCfsAgent; the Moonraker calls reuse this file's
+# helpers (fetch_spools_ace, _query, _http_get) instead of a client class.
+# --------------------------------------------------------------------------------------
+
+_agent_api = getattr(orca, "printer_agent", None)    # None on OrcaSlicer builds without printer agents
+_AgentBase = getattr(_agent_api, "PrinterAgentBase", object)
+
+
+def _call(fn, *args):
+    if fn is None:
+        return None
+    try:
+        return fn(*args)
+    except Exception as exc:  # noqa: BLE001 - a callback must never kill the agent thread
+        log_line(f"agent: callback failed: {exc}")
+        return None
+
+
+class AcePrinterAgent(_AgentBase):
+    def __init__(self):
+        super().__init__()
+        self._lock = threading.RLock()
+        self._base = ""
+        self._api_key = ""
+        self._dev_id = ""
+        self._dev_name = ""
+        self._version = ""
+        self._selected = ""
+        self._model_id = ""
+        self._generation = 0
+        self._stop = threading.Event()
+        self._wake = threading.Event()
+        self._thread = None
+        self._callbacks = {}
+        self._last_ams = None
+        self._last_full = 0.0
+        self._last_error = ""
+        self._spools = []
+        self._sequence = 0
+        self._type_sent = False
+
+    # -- plugin metadata ----------------------------------------------------
+    def get_name(self):
+        return AGENT_NAME
+
+    def get_default_config(self):
+        return dict(AGENT_DEFAULTS)
+
+    def _agent_config(self):
+        return {**AGENT_DEFAULTS, **_config(self)}
+
+    def get_agent_info(self):
+        return _agent_api.AgentInfo(
+            AGENT_ID, AGENT_NAME, PLUGIN_VERSION,
+            "Anycubic ACE Pro on Klipper (acepro-any-klipper + Moonraker): ACE slot sync by OrcaSlicer filament id "
+            "and the print dialog's slot choice sent as ACE_SET_TOOL_MAP")
+
+    def get_filament_sync_mode(self):
+        return _agent_api.FilamentSyncMode.Subscription
+
+    def get_camera_stream_mode(self):
+        return _agent_api.CameraStreamMode.None_
+
+    # -- callbacks ---------------------------------------------------------
+    def _set_callback(self, name, fn):
+        with self._lock:
+            self._callbacks[name] = fn
+        return SUCCESS
+
+    def set_server_callback(self, fn):
+        return self._set_callback("server_err", fn)
+
+    def set_on_ssdp_msg_fn(self, fn):
+        return self._set_callback("ssdp", fn)
+
+    def set_on_printer_connected_fn(self, fn):
+        return self._set_callback("connected", fn)
+
+    def set_on_subscribe_failure_fn(self, fn):
+        return self._set_callback("subscribe_failure", fn)
+
+    def set_on_message_fn(self, fn):
+        return self._set_callback("message", fn)
+
+    def set_on_user_message_fn(self, fn):
+        return self._set_callback("user_message", fn)
+
+    def set_on_local_connect_fn(self, fn):
+        return self._set_callback("local_connect", fn)
+
+    def set_on_local_message_fn(self, fn):
+        return self._set_callback("local_message", fn)
+
+    def set_queue_on_main_fn(self, fn):
+        return self._set_callback("queue_on_main", fn)
+
+    def _dispatch(self, payload):
+        with self._lock:
+            dev_id = self._dev_id
+            fn = self._callbacks.get("local_message") or self._callbacks.get("message")
+        if dev_id:
+            _call(fn, dev_id, json.dumps(payload))
+
+    def _log_once(self, text):
+        """Log a failure once, not every poll while the printer is off."""
+        if text != self._last_error:
+            self._last_error = text
+            log_line("agent: " + text)
+
+    # -- Moonraker -----------------------------------------------------------
+    def _gcode(self, script, timeout=60.0):
+        _http_post(self._base + "/printer/gcode/script", {"script": script}, self._api_key, timeout)
+
+    # -- connection --------------------------------------------------------
+    def _resolve_model_id(self):
+        configured = str(self._agent_config().get("model_id") or "").strip()
+        if configured:
+            return configured
+        try:
+            preset = orca.host.preset_bundle().current_printer_preset()
+            return str(preset.config_value("printer_model") or "").strip().strip('"').replace(" ", "_")
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def connect_printer(self, params):
+        if not params.dev_id or not params.host:
+            return ERR_INVALID_HANDLE
+        self.disconnect_printer()
+        with self._lock:
+            self._generation += 1
+            generation = self._generation
+            self._dev_id = self._dev_name = params.dev_id
+            self._base = agent_base(params.host, params.port, bool(params.use_ssl))
+            self._api_key = "" if params.password in PLACEHOLDER_KEYS else str(params.password or "")
+            self._model_id = self._resolve_model_id()
+            self._last_ams = None
+            self._type_sent = False
+            self._stop = threading.Event()
+            self._wake = threading.Event()
+            self._thread = threading.Thread(target=self._run, args=(generation, self._stop), daemon=True,
+                                            name="acepro-spools-agent")
+            self._thread.start()
+        return SUCCESS
+
+    def disconnect_printer(self):
+        with self._lock:
+            self._generation += 1
+            self._stop.set()
+            self._wake.set()
+        return SUCCESS
+
+    def _current(self, generation):
+        with self._lock:
+            return generation == self._generation
+
+    def _announce_connected(self):
+        """Report the connection once Moonraker answers; False until then.
+
+        The first attempt can be refused: OrcaSlicer asks the user before a plugin opens its first network
+        connection, and denies the attempt that triggered the question. So the poll loop retries it."""
+        try:
+            info = json.loads(_http_get(self._base + "/server/info", self._api_key)).get("result") or {}
+        except Exception as exc:  # noqa: BLE001
+            self._log_once(f"Moonraker not reachable yet at {self._base}: {exc}")
+            return False
+        with self._lock:
+            self._dev_name = info.get("machine_name") or info.get("hostname") or self._dev_id
+            self._version = info.get("moonraker_version", "")
+            local_fn = self._callbacks.get("local_connect")
+            connected_fn = self._callbacks.get("connected")
+            dev_id = self._dev_id
+        _call(local_fn, CONNECT_OK, dev_id, "0")
+        _call(connected_fn, dev_id)
+        self._send_version_info()
+        return True
+
+    def _run(self, generation, stop):
+        connected = False
+        while not stop.is_set() and self._current(generation):
+            if not connected:
+                connected = self._announce_connected()
+            if connected:
+                self._poll(force_ams=False)
+            interval = max(0.5, float(self._agent_config().get("poll_interval_s") or 2.0))
+            self._wake.wait(interval)
+            self._wake.clear()
+
+    def _poll(self, force_ams):
+        base, key = self._base, self._api_key
+        if not base:
+            return
+        try:
+            status = _query(base, AGENT_STATUS_OBJECTS, key)
+        except Exception as exc:  # noqa: BLE001
+            self._log_once(f"status query failed: {exc}")
+            return
+        try:
+            spools = fetch_spools_ace(base, key)[0]
+        except Exception as exc:  # noqa: BLE001 - no ACE driver (or not ready): status without trays
+            self._log_once(f"ACE slots not read: {exc}")
+            spools = None
+        ams = build_ams(spools) if spools is not None else None
+        now = time.monotonic()
+        with self._lock:
+            if spools is not None:
+                self._spools = spools
+            send_ams = ams is not None and (force_ams or ams != self._last_ams
+                                            or now - self._last_full >= FULL_PUSH_EVERY_S)
+            if send_ams:
+                self._last_ams = ams
+                self._last_full = now
+            model_id = "" if self._type_sent else self._model_id
+            self._type_sent = True
+            self._sequence += 1
+            sequence = self._sequence
+        self._dispatch(build_status(status, model_id, ams if send_ams else None, sequence))
+
+    def _send_version_info(self):
+        self._dispatch({"info": {"command": "get_version", "result": "success",
+                                 "module": [{"name": "ota", "sw_ver": self._version or "1.0.0",
+                                             "product_name": "ACE Pro Klipper"}]}})
+
+    # -- discovery and binding --------------------------------------------
+    def start_discovery(self, start, sending):
+        if not start:
+            return True
+        with self._lock:
+            fn, dev_id, base = self._callbacks.get("ssdp"), self._dev_id, self._base
+            name, model = self._dev_name, self._model_id
+        if fn is not None and dev_id and base:
+            _call(fn, json.dumps({
+                "dev_name": name or dev_id, "dev_id": dev_id, "dev_ip": dev_id,
+                "dev_type": model or name or dev_id, "dev_signal": "0",
+                "connect_type": "lan", "bind_state": "free",
+                "sec_link": "secure", "ssdp_version": "v1"}))
+            with self._lock:
+                self._selected = self._selected or dev_id
+        return True
+
+    def bind_detect(self, dev_ip, sec_link, detect):
+        with self._lock:
+            detect.dev_id = self._dev_id or dev_ip
+            detect.dev_name = self._dev_name or dev_ip
+            detect.model_id = self._model_id
+            detect.version = self._version
+        detect.connect_type = "lan"
+        detect.bind_state = "free"
+        return SUCCESS
+
+    def get_user_selected_machine(self):
+        with self._lock:
+            return self._selected
+
+    def set_user_selected_machine(self, dev_id):
+        with self._lock:
+            self._selected = dev_id
+        return SUCCESS
+
+    # -- commands from the Device tab -------------------------------------
+    def send_message(self, dev_id, json_str, qos, flag):
+        return self._handle(json_str)
+
+    def send_message_to_printer(self, dev_id, json_str, qos, flag):
+        return self._handle(json_str)
+
+    def _gcode_async(self, script, reply=None):
+        def run():
+            ok = True
+            try:
+                self._gcode(script)
+            except Exception as exc:  # noqa: BLE001
+                ok = False
+                log_line(f"agent: G-code {script!r} failed: {exc}")
+            if reply is not None:
+                reply["print"]["result"] = "success" if ok else "failed"
+                self._dispatch(reply)
+        threading.Thread(target=run, daemon=True).start()
+
+    def _handle(self, json_str):
+        try:
+            request = json.loads(json_str)
+        except ValueError:
+            return ERR_INVALID_HANDLE
+        if (request.get("info") or {}).get("command") == "get_version":
+            self._send_version_info()
+            return SUCCESS
+        if (request.get("system") or {}).get("command") == "get_access_code":
+            self._dispatch({"system": {"command": "get_access_code", "access_code": self._api_key}})
+            return SUCCESS
+        print_ = request.get("print") or {}
+        command = print_.get("command")
+        if not self._base or not isinstance(command, str):
+            return SUCCESS
+        if command in ("pushall", "push_all"):
+            with self._lock:
+                self._last_ams = None
+            self._wake.set()
+        elif command == "gcode_line" and isinstance(print_.get("param"), str):
+            sequence_id = print_.get("sequence_id")
+            reply = {"print": {"command": "gcode_line", "param": print_["param"],
+                               "sequence_id": sequence_id if isinstance(sequence_id, str) else "0"}}
+            self._gcode_async(print_["param"], reply)
+        elif command in ("pause", "resume", "stop"):
+            self._gcode_async({"pause": "PAUSE", "resume": "RESUME", "stop": "CANCEL_PRINT"}[command])
+        elif command == "set_bed_temp" and isinstance(print_.get("temp"), (int, float)):
+            self._gcode_async("SET_HEATER_TEMPERATURE HEATER=heater_bed TARGET=%d" % int(print_["temp"]))
+        elif command == "set_nozzle_temp" and isinstance(print_.get("target_temp"), (int, float)):
+            self._gcode_async("SET_HEATER_TEMPERATURE HEATER=extruder TARGET=%d" % int(print_["target_temp"]))
+        elif command == "home":
+            self._gcode_async("G28")
+        return SUCCESS
+
+    # -- filament sync ------------------------------------------------------
+    def fetch_filament_info(self, dev_id, sync_mode):
+        self._poll(force_ams=True)
+        return True
+
+    # -- printing ------------------------------------------------------------
+    def _gcode_path(self, params):
+        path = params.dst_file or params.filename
+        return path if path and os.path.isfile(path) else ""
+
+    def _upload(self, params, update_fn, cancel_fn):
+        path = self._gcode_path(params)
+        if not path:
+            log_line(f"agent: G-code file not found: {params.dst_file!r} / {params.filename!r}")
+            return None, ERR_FILE_NOT_EXIST
+        name = safe_filename(path if path.lower().endswith(".gcode") else (params.task_name or path))
+        _call(update_fn, STAGE_UPLOAD, 0, "Uploading G-code...")
+        try:
+            done = upload_gcode(self._base, path, name, self._api_key,
+                                progress=lambda pct: _call(update_fn, STAGE_UPLOAD, pct, "Uploading G-code..."),
+                                cancelled=cancel_fn)
+        except Exception as exc:  # noqa: BLE001
+            log_line(f"agent: upload failed: {exc}")
+            _call(update_fn, STAGE_ERROR, 0, "Upload failed: %s" % exc)
+            return None, ERR_UPLOAD_FAILED
+        if not done:
+            return None, ERR_CANCELED
+        return name, SUCCESS
+
+    def start_local_print(self, params, update_fn, cancel_fn):
+        if not self._base:
+            return ERR_INVALID_HANDLE
+        _call(update_fn, STAGE_CREATE, 0, "Preparing...")
+        name, code = self._upload(params, update_fn, cancel_fn)
+        if code != SUCCESS:
+            return code
+        if cancel_fn is not None and _call(cancel_fn):
+            return ERR_CANCELED
+        _call(update_fn, STAGE_SENDING, 0, "Starting print...")
+        with self._lock:
+            spools = list(self._spools)
+        mapping = {}
+        if params.task_use_ams and self._agent_config().get("use_slot_map", True):
+            mapping = dialog_tool_map(params.ams_mapping, params.ams_mapping2, spools)
+        try:
+            if mapping:
+                # The printer has no "tools this file uses" query (K2's BOX_PRINT_INFO): read them from the file.
+                with open(self._gcode_path(params), "r", encoding="utf-8", errors="replace") as f:
+                    used = tools_in_gcode(f) or [0]
+                script, error = tool_map_script(name, mapping, used)
+                if error:
+                    log_line("agent: " + error)
+                    _call(update_fn, STAGE_ERROR, 0, error)
+                    return ERR_START_FAILED
+                log_line(f"agent: starting {name} after {script}")
+                self._gcode(script)
+            else:
+                log_line(f"agent: starting {name} without a dialog map (the G-code step's map or as sliced)")
+            _http_post(self._base + "/printer/print/start", {"filename": name}, self._api_key, 30.0)
+        except Exception as exc:  # noqa: BLE001
+            log_line(f"agent: print start failed: {exc}")
+            _call(update_fn, STAGE_ERROR, 0, "Print start failed: %s" % exc)
+            return ERR_START_FAILED
+        _call(update_fn, STAGE_FINISHED, 100, "Print started")
+        return SUCCESS
+
+    def start_local_print_with_record(self, params, update_fn, cancel_fn, wait_fn):
+        return self.start_local_print(params, update_fn, cancel_fn)
+
+    def start_print(self, params, update_fn, cancel_fn, wait_fn):
+        return self.start_local_print(params, update_fn, cancel_fn)
+
+    def start_sdcard_print(self, params, update_fn, cancel_fn):
+        return self.start_local_print(params, update_fn, cancel_fn)
+
+    def start_send_gcode_to_sdcard(self, params, update_fn, cancel_fn, wait_fn):
+        if not self._base:
+            return ERR_INVALID_HANDLE
+        _call(update_fn, STAGE_CREATE, 0, "Preparing...")
+        name, code = self._upload(params, update_fn, cancel_fn)
+        if code == SUCCESS:
+            _call(update_fn, STAGE_FINISHED, 100, "File uploaded: %s" % name)
+        return code
+
+
 @orca.plugin
 class SpoolToolheadMapperPlugin(orca.base):
     def register_capabilities(self):
         orca.register_capability(SpoolsPanel)
         orca.register_capability(SpoolToolheadMap)
+        if _agent_api is not None:
+            orca.register_capability(AcePrinterAgent)
         # Ask for network access to the printer once, when Orca loads the plugin. The grant covers
         # the whole host, so later lookups (panel Refresh and the post-process step at print start)
         # never pop a permission dialog.
