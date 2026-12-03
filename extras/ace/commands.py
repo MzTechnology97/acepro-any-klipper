@@ -1701,18 +1701,55 @@ def _rfid_jobs_reply(ace, response):
     ace.gcode.respond_info("ACE RFID: " + json.dumps(response, default=str))
 
 
+def _rfid_segment_jobs(ace):
+    """Jobs2 (fa_rfid_segment_jobs>=2): host idle lease and per-slot results."""
+    info = getattr(ace.serial_mgr, "device_info", None) or {}
+    try:
+        return int(info.get("fa_rfid_segment_jobs") or 0) >= 2
+    except (TypeError, ValueError):
+        return False
+
+
+def _rfid_slot_result(ace, scan_id, slot):
+    """Jobs2: done_mask is not success; read the slot result and act on it."""
+    def reply(response):
+        r = (response or {}).get("result")
+        if ((response or {}).get("code") != 0 or not isinstance(r, dict)
+                or r.get("scan_id") != scan_id or r.get("slot") != slot):
+            return
+        results = list(getattr(ace, "_rfid_slot_results", None) or [None] * 4)
+        results[slot] = dict(r)
+        ace._rfid_slot_results = results
+        if r.get("tag_valid") is True and ace.rfid_inventory_sync_enabled:
+            ace._query_rfid_full_data(slot)
+        if r.get("position_uncertain"):
+            ace.gcode.respond_info(
+                f"ACE[{ace.instance_num}]: slot {slot}: posizione del filamento incerta dopo la "
+                f"scansione RFID (reason={r.get('reason')}). Ritira e reinserisci il filamento.")
+    ace.send_request(ace.protocol.build_debug_request("scan_rfid", {"result_index": slot}), reply)
+
+
 def _rfid_jobs_refresh(ace, result):
-    if (result.get("pending_mask") != 0 or result.get("active_slot_plus1") != 0
-            or not ace.rfid_inventory_sync_enabled):
+    if result.get("pending_mask") != 0 or result.get("active_slot_plus1") != 0:
         return
     done = result.get("done_mask")
     bad = [result.get(k) for k in ("no_tag_mask", "partial_mask",
            "failed_mask", "blocked_mask")]
     if not all(type(v) is int and 0 <= v <= 15 for v in [done] + bad):
         return
+    # once per terminal batch: Jobs2 status fields (ttl, heap) change on every read
+    key = (result.get("scan_id"), done, *bad)
+    if getattr(ace, "_rfid_jobs_refreshed", None) == key:
+        return
+    ace._rfid_jobs_refreshed = key
+    segment = _rfid_segment_jobs(ace)
     for slot in range(4):
         bit = 1 << slot
-        if done & bit and not any(v & bit for v in bad):
+        if not done & bit:
+            continue
+        if segment:
+            _rfid_slot_result(ace, result["scan_id"], slot)
+        elif ace.rfid_inventory_sync_enabled and not any(v & bit for v in bad):
             ace._query_rfid_full_data(slot)
 
 
@@ -1833,6 +1870,8 @@ def cmd_ACE_SCAN_RFID(gcmd):
     if ace._feed_assist_index >= 0:
         raise gcmd.error("RFID scan refused while assist is active")
     request["loaded_mask"] = mask
+    if _rfid_segment_jobs(ace):
+        request["host_idle"] = 1  # Jobs2 refuses manual motion without the lease
     ace.send_request(ace.protocol.build_debug_request("scan_rfid", request),
                      lambda response: _rfid_jobs_monitor(ace, response))
 

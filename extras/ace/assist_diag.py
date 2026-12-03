@@ -60,6 +60,8 @@ EVENT_NAMES = {
     54: "rfid_corrective_motion_completed",
     55: "rfid_job_slot_started",
     56: "rfid_job_attempt_finished",
+    # Jobs2: count = scan_id, aux = slot, remaining = forward pulses, saved = net pulses
+    57: "rfid_scan_begin", 58: "rfid_scan_end",
     52: "preload_initial_reverse_skipped",  # Preload1b, fa_preload_no_initial_reverse
 }
 HALL_DECISIONS = ("not evaluated", "no demand", "demand")

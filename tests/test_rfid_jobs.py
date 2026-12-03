@@ -145,3 +145,66 @@ class RfidJobsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             commands.cmd_ACE_SCAN_RFID(self.gcmd(ALL=1))
         self.ace.send_request.assert_not_called()
+
+
+class RfidJobs2Tests(RfidJobsTests):
+    """Jobs2c: host_idle lease, per-slot results, one refresh per batch."""
+    def setUp(self):
+        super().setUp()
+        self.ace.serial_mgr.device_info = {"fa_rfid_scan_jobs": 1, "fa_rfid_segment_jobs": 2}
+        self.ace._rfid_slot_results = None
+        self.ace._rfid_jobs_refreshed = None
+
+    def test_single_and_all(self):
+        commands.cmd_ACE_SCAN_RFID(self.gcmd(SLOT=2))
+        self.assertEqual(self.ace.send_request.call_args.args[0],
+                         ("scan_rfid", {"index": 2, "loaded_mask": 0, "host_idle": 1}))
+
+    def test_loaded_mask(self):
+        pass  # covered by the Jobs1e class
+
+    def test_status_only_and_complete_slots(self):
+        commands.cmd_ACE_RFID_STATUS(self.gcmd())
+        cb = self.ace.send_request.call_args.args[1]
+        batch = dict(available=True, scan_id=5, pending_mask=0, active_slot_plus1=0,
+                     done_mask=6, no_tag_mask=0, partial_mask=0, failed_mask=0, blocked_mask=0)
+        cb(dict(code=0, result=batch))
+        cb(dict(code=0, result=dict(batch, heap_free=123)))  # same batch: no second refresh
+        requests = [c.args[0] for c in self.ace.send_request.call_args_list[1:]]
+        self.assertEqual(requests, [("scan_rfid", {"result_index": 1}),
+                                    ("scan_rfid", {"result_index": 2})])
+        cb1, cb2 = [c.args[1] for c in self.ace.send_request.call_args_list[1:]]
+        cb1(dict(code=0, result=dict(scan_id=5, slot=1, tag_valid=False, position_uncertain=True)))
+        cb2(dict(code=0, result=dict(scan_id=4, slot=2, tag_valid=True)))   # stale batch
+        self.ace._query_rfid_full_data.assert_not_called()
+        self.assertIn("incerta", self.ace.gcode.respond_info.call_args.args[0])
+        cb2(dict(code=0, result=dict(scan_id=5, slot=2, tag_valid=True)))
+        self.ace._query_rfid_full_data.assert_called_once_with(2)
+        self.assertTrue(self.ace._rfid_slot_results[2]["tag_valid"])
+
+    def test_monitor_only_polls_and_refreshes(self):
+        pass  # Jobs1e flow; Jobs2 refresh covered above
+
+    def test_idle_observer_refreshes_auto_recovery_once(self):
+        pass
+
+    def test_lease_renews_when_idle_and_revokes_once(self):
+        from ace.instance import AceInstance
+        ace = self.ace
+        ace._rfid_lease_sent = None
+        ace.RFID_LEASE_PERIOD_S = AceInstance.RFID_LEASE_PERIOD_S
+        ace.manager = self.manager
+        ace._rfid_host_idle = lambda: AceInstance._rfid_host_idle(ace)
+        AceInstance._rfid_lease_tick(ace, 0.)
+        AceInstance._rfid_lease_tick(ace, 0.3)
+        self.assertEqual([c.args[0] for c in ace.send_request.call_args_list],
+                         [("scan_rfid", {"host_idle": 1})] * 2)
+        ace._is_printing_or_paused.return_value = True
+        AceInstance._rfid_lease_tick(ace, 0.6)
+        AceInstance._rfid_lease_tick(ace, 0.9)
+        self.assertEqual(ace.send_request.call_args_list[-1].args[0], ("scan_rfid", {"host_idle": 0}))
+        self.assertEqual(ace.send_request.call_count, 3)
+        ace.serial_mgr.device_info = {"fa_rfid_scan_jobs": 1}   # Jobs1e: no lease traffic
+        ace._is_printing_or_paused.return_value = False
+        self.assertEqual(AceInstance._rfid_lease_tick(ace, 1.), 2.)
+        self.assertEqual(ace.send_request.call_count, 3)

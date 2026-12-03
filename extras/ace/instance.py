@@ -208,6 +208,8 @@ class AceInstance:
         self._dryer_duration = 0
         self._pending_rfid_queries = set()  # Track slots with in-flight RFID queries
         self._rfid_recheck_slots = set()  # inserted spools waiting for a tag re-query
+        self._rfid_lease_sent = None  # Jobs2 host_idle lease: last value sent
+        self.reactor.register_timer(self._rfid_lease_tick, self.reactor.NOW)
         self.status_failure_threshold = max(
             1,
             int(ace_config.get("status_failure_threshold", 4)),
@@ -2807,6 +2809,32 @@ class AceInstance:
                         self._pending_feed_assist_restore = feed_assist_was_active
                         self._feed_assist_restore_attempts = 0
 
+    RFID_LEASE_PERIOD_S = 0.3  # Jobs2 lease TTL is 1 s nominal
+
+    def _rfid_host_idle(self):
+        """Host truth for the Jobs2 scan lease: no print, toolchange, assist or update."""
+        if (self.firmware_update_active or self._is_printing_or_paused()
+                or self._feed_assist_index >= 0):
+            return False
+        mgr = getattr(self, "manager", None)
+        return mgr is None or mgr.state.get("ace_target_index", -1) == -1
+
+    def _rfid_lease_tick(self, eventtime):
+        """Renew host_idle=1 while truly idle; send host_idle=0 once otherwise (fail-closed)."""
+        try:
+            from .commands import _rfid_segment_jobs
+            if not self.serial_mgr.is_connected() or not _rfid_segment_jobs(self):
+                self._rfid_lease_sent = None
+                return eventtime + 1.
+            idle = 1 if self._rfid_host_idle() else 0
+            if idle or self._rfid_lease_sent != 0:
+                self.send_request(self.protocol.build_debug_request(
+                    "scan_rfid", {"host_idle": idle}), lambda response: None)
+                self._rfid_lease_sent = idle
+        except Exception as e:
+            logging.warning(f"ACE[{self.instance_num}]: RFID lease error: {e}")
+        return eventtime + self.RFID_LEASE_PERIOD_S
+
     def _maybe_poll_rfid_jobs(self):
         info = getattr(self.serial_mgr, "device_info", None) or {}
         if (info.get("fa_rfid_scan_jobs") not in (1, "1", True)
@@ -3418,6 +3446,7 @@ class AceInstance:
         status["protocol"] = self.protocol_name
         status["rfid_sync_enabled"] = bool(self.rfid_inventory_sync_enabled)
         status["rfid_job"] = dict(getattr(self, "_rfid_job_status", {}))
+        status["rfid_job_results"] = list(getattr(self, "_rfid_slot_results", None) or [None] * 4)
         status["feed_assist_slot"] = self._get_current_feed_assist_index()
         status["max_dryer_temperature"] = self.max_dryer_temperature
 
