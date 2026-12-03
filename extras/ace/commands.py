@@ -1540,6 +1540,80 @@ def cmd_ACE_DEBUG(gcmd):
     ace.send_request(request, callback)
 
 
+def cmd_ACE_SYNC_BENCH(gcmd):
+    """SyncBench1 bench test only: free filament outlet, nozzle cold, never while printing.
+    sync_feed on the assisted slot every PERIOD_MS for SECONDS, then stop_sync_feed
+    (STOP=0: let the TTL expire instead) and read the sync status once.
+    T=<tool> SPEED=0..8 mm/s SECONDS= [TTL_MS=400] [PERIOD_MS=150] [STOP=1]. ABORT=1 stops at once."""
+    if gcmd.get_int("ABORT", 0, minval=0, maxval=1):
+        for ace in ACE_INSTANCES.values():
+            bench = getattr(ace, "_sync_bench", None)
+            if bench:
+                bench["end"] = 0.  # the next tick sends stop_sync_feed
+                gcmd.respond_info(f"ACE[{ace.instance_num}]: sync bench aborting")
+        return
+    ace, slot = ace_get_instance_and_slot(gcmd)
+    speed = round(gcmd.get_float("SPEED", 0., minval=0., maxval=8.), 2)  # firmware: 2 decimals
+    seconds = gcmd.get_float("SECONDS", 5., minval=0.2, maxval=60.)
+    ttl = gcmd.get_int("TTL_MS", 400, minval=250, maxval=500)
+    period = gcmd.get_int("PERIOD_MS", 150, minval=100, maxval=200)
+    stop = gcmd.get_int("STOP", 1, minval=0, maxval=1)
+    state = ace.printer.lookup_object("print_stats").get_status(ace.reactor.monotonic())["state"]
+    if state in ("printing", "paused"):
+        raise gcmd.error("ACE_SYNC_BENCH is a bench test: not while a print is running")
+    info = getattr(ace.serial_mgr, "device_info", None) or {}
+    if not (info.get("fa_sync_feed_experimental") or info.get("fa_sync_feed")):
+        raise gcmd.error(f"ACE[{ace.instance_num}] firmware has no sync_feed (SyncBench1)")
+    if getattr(ace, "_sync_bench", None):
+        raise gcmd.error("A sync bench run is already going: ABORT=1 first")
+    if ace._feed_assist_index != slot:
+        raise gcmd.error(f"Feed assist must be on for slot {slot} first (ACE_ENABLE_FEED_ASSIST)")
+
+    reactor = ace.reactor
+    bench = {"end": reactor.monotonic() + seconds, "sent": 0, "ok": 0, "refused": 0, "first": None}
+    ace._sync_bench = bench
+
+    def say(msg):
+        ace.gcode.respond_info(f"ACE[{ace.instance_num}]: sync bench {msg}")
+
+    def send(method, params, callback):
+        ace.send_request(ace.protocol.build_debug_request(method, params), callback)
+
+    def counted(response):
+        if response and response.get("code") == 0 and response.get("msg") in (None, "", "success"):
+            bench["ok"] += 1
+        else:
+            bench["refused"] += 1
+            bench["first"] = bench["first"] or json.dumps(response, default=str)
+
+    def show(label):
+        return lambda response: say(f"{label}: {json.dumps(response, default=str)}")
+
+    def read_later(_eventtime):
+        send("sync_feed", {"read": 1}, show("status (mode 0 off, 2 sync, 3 expired)"))
+        return reactor.NEVER
+
+    def tick(eventtime):
+        if eventtime < bench["end"] and not ace.printer.is_shutdown():
+            send("sync_feed", {"slot": slot, "speed": speed, "ttl_ms": ttl}, counted)
+            bench["sent"] += 1
+            return eventtime + period / 1000.
+        ace._sync_bench = None
+        say(f"done: {bench['sent']} sent, {bench['ok']} accepted, {bench['refused']} refused"
+            + (f" (first: {bench['first']})" if bench["first"] else ""))
+        if stop:
+            send("stop_sync_feed", {"slot": slot}, show("stop"))
+        else:
+            say(f"no stop sent: the TTL ends it; hand back with ACE_DEBUG INSTANCE={ace.instance_num}"
+                f" METHOD=stop_sync_feed PARAMS={{\"slot\":{slot}}}")
+        reactor.register_timer(read_later, reactor.monotonic() + 1.0)
+        return reactor.NEVER
+
+    say(f"slot {slot}: {speed} mm/s for {seconds:g} s, TTL {ttl} ms every {period} ms"
+        + ("" if stop else ", no stop at the end"))
+    reactor.register_timer(tick, reactor.NOW)
+
+
 def cmd_ACE_SMART_UNLOAD(gcmd):
     """Unload with sensor-aware fallback strategy. [TOOL=] - omit for current tool."""
     manager = ace_get_manager(0)
@@ -2882,6 +2956,8 @@ ACE_COMMANDS = [
     ("ACE_ENABLE_RFID_SYNC", cmd_ACE_ENABLE_RFID_SYNC, "Enable RFID inventory sync. [INSTANCE=] optional"),
     ("ACE_DISABLE_RFID_SYNC", cmd_ACE_DISABLE_RFID_SYNC, "Disable RFID inventory sync. [INSTANCE=] optional"),
     ("ACE_DEBUG", cmd_ACE_DEBUG, "Send debug request to device. INSTANCE= METHOD= [PARAMS=]"),
+    ("ACE_SYNC_BENCH", cmd_ACE_SYNC_BENCH,
+     "SyncBench1 bench only: sync_feed for SECONDS. T= SPEED= SECONDS= [TTL_MS= PERIOD_MS= STOP=1] or ABORT=1"),
     ("ACE_DEBUG_SENSORS", cmd_ACE_DEBUG_SENSORS, "Print all sensor states (toolhead, RDM, path-free)"),
     ("ACE_DEBUG_STATE", cmd_ACE_DEBUG_STATE, "Print manager and instance state information"),
     ("ACE_RESET_PERSISTENT_INVENTORY", cmd_ACE_RESET_PERSISTENT_INVENTORY, "Reset inventory to empty. [INSTANCE=] (omit for all)"),
