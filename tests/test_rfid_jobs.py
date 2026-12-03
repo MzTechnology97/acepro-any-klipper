@@ -192,6 +192,7 @@ class RfidJobs2Tests(RfidJobsTests):
         from ace.instance import AceInstance
         ace = self.ace
         ace._rfid_lease_sent = None
+        ace._rfid_lease_unavailable = False
         ace.RFID_LEASE_PERIOD_S = AceInstance.RFID_LEASE_PERIOD_S
         ace.manager = self.manager
         ace._rfid_host_idle = lambda: AceInstance._rfid_host_idle(ace)
@@ -208,3 +209,16 @@ class RfidJobs2Tests(RfidJobsTests):
         ace._is_printing_or_paused.return_value = False
         self.assertEqual(AceInstance._rfid_lease_tick(ace, 1.), 2.)
         self.assertEqual(ace.send_request.call_count, 3)
+
+    def test_lease_backs_off_when_unavailable(self):
+        from ace.instance import AceInstance
+        ace = self.ace
+        ace._rfid_lease_sent = None
+        ace._rfid_lease_unavailable = False
+        ace.RFID_LEASE_PERIOD_S = AceInstance.RFID_LEASE_PERIOD_S
+        ace.manager = self.manager
+        ace._rfid_host_idle = lambda: True
+        AceInstance._rfid_lease_tick(ace, 0.)
+        ace.send_request.call_args.args[1](dict(code=2, result=dict(available=False)))
+        self.assertEqual(AceInstance._rfid_lease_tick(ace, 0.3), 60.3)
+        self.assertEqual(ace.send_request.call_count, 1)

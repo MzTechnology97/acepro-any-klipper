@@ -2826,10 +2826,18 @@ class AceInstance:
             if not self.serial_mgr.is_connected() or not _rfid_segment_jobs(self):
                 self._rfid_lease_sent = None
                 return eventtime + 1.
+            if getattr(self, "_rfid_lease_unavailable", False):
+                # scan_rfid answered "unavailable" (optional context not allocated): back off
+                self._rfid_lease_unavailable = False
+                self._rfid_lease_sent = None
+                return eventtime + 60.
             idle = 1 if self._rfid_host_idle() else 0
             if idle or self._rfid_lease_sent != 0:
+                def reply(response):
+                    if (response or {}).get("code") == 2:
+                        self._rfid_lease_unavailable = True
                 self.send_request(self.protocol.build_debug_request(
-                    "scan_rfid", {"host_idle": idle}), lambda response: None)
+                    "scan_rfid", {"host_idle": idle}), reply)
                 self._rfid_lease_sent = idle
         except Exception as e:
             logging.warning(f"ACE[{self.instance_num}]: RFID lease error: {e}")
