@@ -44,7 +44,7 @@ def make_ace(state="standby", info=None, assist=0):
 
     def send(request, callback):
         ace.sent.append(request)
-        callback({"code": 0, "msg": "success"})
+        callback(response={"code": 0, "msg": "success"})  # the serial manager passes it by name
     ace.send_request = send
     return ace
 

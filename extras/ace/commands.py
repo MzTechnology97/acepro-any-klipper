@@ -1557,8 +1557,8 @@ def cmd_ACE_SYNC_BENCH(gcmd):
                 # no run going: an expired (mode 3) sync waits for this to hand back
                 ace.send_request(ace.protocol.build_debug_request(
                     "stop_sync_feed", {"slot": ace._feed_assist_index}),
-                    lambda r, a=ace: a.gcode.respond_info(
-                        f"ACE[{a.instance_num}]: sync bench stop: {json.dumps(r, default=str)}"))
+                    lambda response, a=ace: a.gcode.respond_info(
+                        f"ACE[{a.instance_num}]: sync bench stop: {json.dumps(response, default=str)}"))
         return
     ace, slot = ace_get_instance_and_slot(gcmd)
     speed = round(gcmd.get_float("SPEED", 0., minval=0., maxval=8.), 2)  # firmware: 2 decimals
