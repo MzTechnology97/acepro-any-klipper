@@ -13,6 +13,7 @@ class RfidJobsTests(unittest.TestCase):
         self.ace._is_printing_or_paused.return_value = False
         self.ace.protocol.build_debug_request.side_effect = lambda method, params: (method, params)
         self.ace._rfid_job_token = None
+        self.ace._rfid_assist_restore = None
         self.manager = Mock()
         self.manager.sensors = {commands.SENSOR_TOOLHEAD: Mock(), commands.SENSOR_RDM: Mock()}
         self.manager.state.get.side_effect = lambda key, default: default
@@ -89,6 +90,26 @@ class RfidJobsTests(unittest.TestCase):
         cb(dict(code=0, result=result))
         ace._query_rfid_full_data.assert_called_once_with(2)
         self.assertEqual(tick(12.), ace.reactor.NEVER)
+
+    def test_assist_paused_for_scan_and_restored(self):
+        ace = self.ace
+        ace._feed_assist_index = 2
+        ace._disable_feed_assist.side_effect = lambda slot: setattr(ace, "_feed_assist_index", -1)
+        self.manager.state.get.side_effect = lambda key, default: 2 if key == "ace_current_index" else default
+        with patch.object(commands, "get_instance_from_tool", return_value=0),                 patch.object(commands, "get_local_slot", return_value=2):
+            commands.cmd_ACE_SCAN_RFID(self.gcmd(ALL=1))
+            ace._disable_feed_assist.assert_called_once_with(2)
+            ace._enable_feed_assist.assert_not_called()
+            result = dict(available=True, scan_id=3, pending_mask=0, active_slot_plus1=0,
+                          done_mask=4, no_tag_mask=4, partial_mask=0, failed_mask=0, blocked_mask=0)
+            commands._rfid_jobs_monitor(ace, dict(code=0, result=result))
+            ace.reactor.register_callback.call_args.args[0](0.)
+            ace._enable_feed_assist.assert_called_once_with(2)
+            # a different tool loaded meanwhile: no restore
+            ace._enable_feed_assist.reset_mock()
+            ace._rfid_assist_restore = 1
+            commands._rfid_restore_assist(ace)
+            ace._enable_feed_assist.assert_not_called()
 
     def test_monitor_refuses_replaced_batch(self):
         ace = self.ace

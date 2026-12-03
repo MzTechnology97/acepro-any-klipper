@@ -1785,6 +1785,27 @@ def _rfid_refusal_text(response):
     return "ACE occupato o condizioni non sicure: riprova a ACE fermo"
 
 
+def _rfid_restore_assist(ace):
+    """Re-arm the feed assist ACE_SCAN_RFID paused, if the same tool is still loaded."""
+    slot = getattr(ace, "_rfid_assist_restore", None)
+    ace._rfid_assist_restore = None
+    if slot is None or ace._feed_assist_index >= 0 or ace.firmware_update_active:
+        return
+    manager = ace_get_manager(ace.instance_num)
+    current = manager.state.get("ace_current_index", -1)
+    if (manager.state.get("ace_target_index", -1) != -1 or not isinstance(current, int)
+            or current < 0 or get_instance_from_tool(current) != ace.instance_num
+            or get_local_slot(current, ace.instance_num) != slot):
+        return
+    ace._enable_feed_assist(slot)
+
+
+def _rfid_schedule_assist_restore(ace):
+    if getattr(ace, "_rfid_assist_restore", None) is not None:
+        # own greenlet: _enable_feed_assist waits for the ACE, not allowed in a reply callback
+        ace.reactor.register_callback(lambda eventtime: _rfid_restore_assist(ace))
+
+
 def _rfid_jobs_monitor(ace, response):
     _rfid_jobs_reply(ace, response)
     reason = _rfid_refusal_text(response)
@@ -1795,10 +1816,12 @@ def _rfid_jobs_monitor(ace, response):
         raw = (response or {}).get("result")
         if isinstance(raw, dict):
             ace._rfid_job_status = dict(raw, monitor_error=(response or {}).get("msg", "scan refused"))
+        _rfid_schedule_assist_restore(ace)
         return
     ace._rfid_job_status = result
     if not result["pending_mask"] and not result["active_slot_plus1"]:
         _rfid_jobs_refresh(ace, result)
+        _rfid_schedule_assist_restore(ace)
         return
     reactor = ace.reactor
     token = object()
@@ -1810,6 +1833,7 @@ def _rfid_jobs_monitor(ace, response):
     def stop(reason):
         if ace._rfid_job_token is token:
             ace._rfid_job_token = None
+            _rfid_schedule_assist_restore(ace)
             if reason:
                 ace._rfid_job_status = dict(ace._rfid_job_status, monitor_error=reason)
                 ace.gcode.respond_info("ACE RFID monitor: " + reason)
@@ -1888,7 +1912,9 @@ def cmd_ACE_SCAN_RFID(gcmd):
            for sensor in (SENSOR_TOOLHEAD, SENSOR_RDM)) and not mask:
         raise gcmd.error("Shared filament path occupied or ownership unknown")
     if ace._feed_assist_index >= 0:
-        raise gcmd.error("RFID scan refused while assist is active")
+        # idle with a loaded tool: firmware refuses an armed assist, so pause it until the batch ends
+        ace._rfid_assist_restore = ace._feed_assist_index
+        ace._disable_feed_assist(ace._feed_assist_index)
     request["loaded_mask"] = mask
     if _rfid_segment_jobs(ace):
         request["host_idle"] = 1  # Jobs2 refuses manual motion without the lease
