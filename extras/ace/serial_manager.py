@@ -119,6 +119,7 @@ class AceSerialManager:
 
         self._last_status_request_time = 0
         self.heartbeat_interval = 1.0
+        self._fast_until = 0.0   # hurry(): fast status polling until then
         self.heartbeat_callback = None
         self.on_connect_callback = None
         self.on_connect_callbacks = []
@@ -1417,6 +1418,18 @@ class AceSerialManager:
                 f"ACE[{self.instance_num}]: Heartbeat stopped"
             )
 
+    # SV08: a driver wait (ready, assist armed, filament released) sees the ACE status
+    # only as often as it is polled; the ACE answers in tens of ms, so poll fast then.
+    FAST_HEARTBEAT_S = 0.25
+
+    def hurry(self, seconds=2.0):
+        """Poll the status every FAST_HEARTBEAT_S for the next seconds."""
+        now = self.reactor.monotonic()
+        slow = now >= self._fast_until
+        self._fast_until = max(self._fast_until, now + seconds)
+        if slow and self.heartbeat_timer is not None:
+            self.reactor.update_timer(self.heartbeat_timer, self.reactor.NOW)
+
     def _heartbeat_tick(self, eventtime):
         """Timer callback for periodic heartbeat requests."""
         try:
@@ -1424,6 +1437,8 @@ class AceSerialManager:
             self._send_heartbeat_request()
             self._last_status_request_time = now
 
+            if now < self._fast_until:
+                return eventtime + min(self.FAST_HEARTBEAT_S, self.heartbeat_interval)
             return eventtime + self.heartbeat_interval
         except Exception as e:
             logging.warning(

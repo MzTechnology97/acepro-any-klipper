@@ -683,13 +683,24 @@ class AceInstance:
         self._handle_rfid_info_response(slot_idx, response)
         return True
 
+    def _hurry(self):
+        """A wait is watching the ACE status: poll it fast meanwhile."""
+        hurry = getattr(getattr(self, "serial_mgr", None), "hurry", None)
+        if callable(hurry):
+            hurry()
+
+    def _log_wait(self, what, seconds):
+        logging.info(f"ACE[{self.instance_num}]: waited {seconds:.2f}s for {what}")
+
     def wait_ready(self, on_wait_cycle=None, timeout_s=60.0):
         """Wait for ACE unit to be ready with a hard timeout."""
         waited = 0.0
-        interval = 0.5
+        interval = 0.1
         total_wait = 0.0
+        started = self.reactor.monotonic()
 
         while self._info.get("status") != "ready":
+            self._hurry()
             self.reactor.pause(self.reactor.monotonic() + interval)
             waited += interval
             total_wait += interval
@@ -708,6 +719,8 @@ class AceInstance:
                 raise TimeoutError(
                     f"ACE[{self.instance_num}]: wait_ready timed out after {timeout_s:.0f}s"
                 )
+        if total_wait:
+            self._log_wait("ready", self.reactor.monotonic() - started)
 
     def is_ready(self):
         """Check if ACE is ready."""
@@ -842,13 +855,15 @@ class AceInstance:
             if not isinstance(fa, dict):
                 return True
             if fa.get("armed") or fa.get("phase") in ("armed_wait_buffer", "commanded_push"):
+                self._log_wait(f"slot {slot_index} assist armed", timeout_s - (end - time.time()))
                 return True
             if time.time() >= end:
                 self.gcode.respond_info(
                     f"ACE[{self.instance_num}]: feed assist on slot {slot_index} not armed after "
                     f"{timeout_s:.0f}s (phase {fa.get('phase')}), going on")
                 return False
-            self.dwell(0.2)
+            self._hurry()
+            self.dwell(0.1)
 
     def _await_filament_released(self, slot_index, timeout_s=10.0):
         """SV08: wait until the ACE has finished the feed assist stop (rewind, selector
@@ -856,7 +871,8 @@ class AceInstance:
         without the ACE gripping it (tip forming). The stop wait trusts the cached
         'ready' the ACE reports before it starts its rewind. With the OpenACE live
         snapshot (diagnostics_live_interval) the selector must also read neutral, Z0."""
-        end = self.reactor.monotonic() + timeout_s
+        started_m = self.reactor.monotonic()
+        end = started_m + timeout_s
         started = time.time()
         last, good = self._info, 0  # the cached reply may predate the stop
 
@@ -877,6 +893,7 @@ class AceInstance:
                         and slot_status not in ("shifting", "unwinding", "feeding"))
                 good = good + 1 if free else 0
             if good >= 2 and selector_free():
+                self._log_wait(f"slot {slot_index} released", self.reactor.monotonic() - started_m)
                 return True
             if self.reactor.monotonic() >= end:
                 snap = getattr(getattr(self, "_assist_diag", None), "snapshot", None) or {}
@@ -885,6 +902,7 @@ class AceInstance:
                     f"{timeout_s:.0f}s (status {self._info.get('status')}, selector "
                     f"{snap.get('selector', 'unknown')}), going on")
                 return False
+            self._hurry()
             self.reactor.pause(self.reactor.monotonic() + 0.1)
 
     def _disable_feed_assist(self, slot_index):
