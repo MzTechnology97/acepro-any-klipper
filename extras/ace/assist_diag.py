@@ -48,6 +48,10 @@ EVENT_NAMES = {
     40: "loaded_slot_mask_changed",    # mode 2, aux = mask
     41: "preload_reservation_held",    # aux = hold reason << 4 | queue head (15 unknown)
     42: "preload_enqueue_requested",
+    # SyncBench (fa_sync_feed_experimental): 43 aux = slot, 44 aux = reason,
+    # 45 aux = 1 acquire / 0 hand back, 46 aux = limit reason
+    43: "sync_start", 44: "sync_stop", 45: "sync_handoff", 46: "sync_limit_changed",
+    47: "loaded_slot_absence_released",   # fa_loaded_runout_release, aux = slot
 }
 HALL_DECISIONS = ("not evaluated", "no demand", "demand")
 RESET_FLAGS = ((26, "external_pin"), (27, "power"), (28, "software"),

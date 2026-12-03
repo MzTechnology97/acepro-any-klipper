@@ -54,6 +54,7 @@ def run(ace, **params):
     gcmd.error = ValueError
     gcmd.get_int = lambda name, default=None, **kw: params.get(name, default)
     gcmd.get_float = lambda name, default=None, **kw: params.get(name, default)
+    gcmd.get = lambda name, default=None: params.get(name, default)
     with patch.object(commands, "ace_get_instance_and_slot", return_value=(ace, 0)), \
             patch.object(commands, "ACE_INSTANCES", {0: ace}):
         commands.cmd_ACE_SYNC_BENCH(gcmd)
@@ -85,6 +86,27 @@ class TestSyncBench(unittest.TestCase):
         ace.reactor.run(102.)
         self.assertLess(len(ace.sent), 10)
         self.assertIn("stop_sync_feed", [m for m, p in ace.sent])
+
+    def test_speed_change_while_running(self):
+        ace = make_ace()
+        run(ace, SPEED=2.0, SECONDS=1.0)
+        ace.reactor.run(100.4)
+        run(ace, SPEED=4.0)                                   # no SECONDS: changes the running speed
+        ace.reactor.run(102.5)
+        speeds = [p["speed"] for m, p in ace.sent if m == "sync_feed" and "read" not in p]
+        self.assertEqual(speeds[0], 2.0)
+        self.assertEqual(speeds[-1], 4.0)
+
+    def test_abort_hands_back_an_expired_sync(self):
+        ace = make_ace()
+        run(ace, ABORT=1)                                     # no run going, assist on slot 0
+        self.assertEqual(ace.sent, [("stop_sync_feed", {"slot": 0})])
+
+    def test_reads_session_stats_when_available(self):
+        ace = make_ace(info={"fa_sync_feed_experimental": 1, "fa_sync_stats": 1})
+        run(ace, SECONDS=0.5)
+        ace.reactor.run(102.)
+        self.assertEqual(ace.sent[-1], ("get_sync_stats", {}))
 
     def test_refusals(self):
         for ace in (make_ace(state="printing"), make_ace(info={}), make_ace(assist=-1)):

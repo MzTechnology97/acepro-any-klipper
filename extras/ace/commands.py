@@ -1544,16 +1544,29 @@ def cmd_ACE_SYNC_BENCH(gcmd):
     """SyncBench1 bench test only: free filament outlet, nozzle cold, never while printing.
     sync_feed on the assisted slot every PERIOD_MS for SECONDS, then stop_sync_feed
     (STOP=0: let the TTL expire instead) and read the sync status once.
-    T=<tool> SPEED=0..8 mm/s SECONDS= [TTL_MS=400] [PERIOD_MS=150] [STOP=1]. ABORT=1 stops at once."""
+    T=<tool> SPEED=0..8 mm/s SECONDS= [TTL_MS=400] [PERIOD_MS=150] [STOP=1]. ABORT=1 stops at once
+    (also hands an expired sync back to the assist). SPEED= alone while a run goes changes its speed."""
     if gcmd.get_int("ABORT", 0, minval=0, maxval=1):
         for ace in ACE_INSTANCES.values():
             bench = getattr(ace, "_sync_bench", None)
             if bench:
                 bench["end"] = 0.  # the next tick sends stop_sync_feed
                 gcmd.respond_info(f"ACE[{ace.instance_num}]: sync bench aborting")
+            elif ace._feed_assist_index >= 0 and (getattr(ace.serial_mgr, "device_info", None) or {}).get(
+                    "fa_sync_feed_experimental"):
+                # no run going: an expired (mode 3) sync waits for this to hand back
+                ace.send_request(ace.protocol.build_debug_request(
+                    "stop_sync_feed", {"slot": ace._feed_assist_index}),
+                    lambda r, a=ace: a.gcode.respond_info(
+                        f"ACE[{a.instance_num}]: sync bench stop: {json.dumps(r, default=str)}"))
         return
     ace, slot = ace_get_instance_and_slot(gcmd)
     speed = round(gcmd.get_float("SPEED", 0., minval=0., maxval=8.), 2)  # firmware: 2 decimals
+    running = getattr(ace, "_sync_bench", None)
+    if running and running["slot"] == slot and gcmd.get("SECONDS", None) is None:
+        running["speed"] = speed
+        gcmd.respond_info(f"ACE[{ace.instance_num}]: sync bench speed now {speed} mm/s")
+        return
     seconds = gcmd.get_float("SECONDS", 5., minval=0.2, maxval=60.)
     ttl = gcmd.get_int("TTL_MS", 400, minval=250, maxval=500)
     period = gcmd.get_int("PERIOD_MS", 150, minval=100, maxval=200)
@@ -1570,7 +1583,8 @@ def cmd_ACE_SYNC_BENCH(gcmd):
         raise gcmd.error(f"Feed assist must be on for slot {slot} first (ACE_ENABLE_FEED_ASSIST)")
 
     reactor = ace.reactor
-    bench = {"end": reactor.monotonic() + seconds, "sent": 0, "ok": 0, "refused": 0, "first": None}
+    bench = {"end": reactor.monotonic() + seconds, "sent": 0, "ok": 0, "refused": 0, "first": None,
+             "slot": slot, "speed": speed}
     ace._sync_bench = bench
 
     def say(msg):
@@ -1591,11 +1605,13 @@ def cmd_ACE_SYNC_BENCH(gcmd):
 
     def read_later(_eventtime):
         send("sync_feed", {"read": 1}, show("status (mode 0 off, 2 sync, 3 expired)"))
+        if info.get("fa_sync_stats"):  # SyncBench2: per-session statistics
+            send("get_sync_stats", {}, show("stats"))
         return reactor.NEVER
 
     def tick(eventtime):
         if eventtime < bench["end"] and not ace.printer.is_shutdown():
-            send("sync_feed", {"slot": slot, "speed": speed, "ttl_ms": ttl}, counted)
+            send("sync_feed", {"slot": slot, "speed": bench["speed"], "ttl_ms": ttl}, counted)
             bench["sent"] += 1
             return eventtime + period / 1000.
         ace._sync_bench = None
@@ -1604,8 +1620,7 @@ def cmd_ACE_SYNC_BENCH(gcmd):
         if stop:
             send("stop_sync_feed", {"slot": slot}, show("stop"))
         else:
-            say(f"no stop sent: the TTL ends it; hand back with ACE_DEBUG INSTANCE={ace.instance_num}"
-                f" METHOD=stop_sync_feed PARAMS={{\"slot\":{slot}}}")
+            say("no stop sent: the TTL ends it; hand back with ACE_SYNC_BENCH ABORT=1")
         reactor.register_timer(read_later, reactor.monotonic() + 1.0)
         return reactor.NEVER
 
