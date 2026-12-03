@@ -48,6 +48,7 @@ from .spool_handoff import SpoolHandoff
 
 # SV08: driver behaviours switched from Mainsail, saved in this variable (ACE_SET_LOGIC)
 LOGIC_VAR = "ace_logic"
+RFID_SYNC_VAR = "ace_rfid_sync"
 LOGIC_SWITCHES = ("spool_handoff", "stall_pause", "prefer_loaded", "auto_unload", "orbiter_first")
 from .idle_assist import IdleFeedAssist
 from .moonraker_lane_sync import MoonrakerLaneSyncAdapter
@@ -302,6 +303,11 @@ class AceManager:
 
         # Load persisted inventory for all instances
         self._load_all_inventories()
+        # RFID sync switched from Mainsail wins over the config, across restarts
+        saved_rfid = self.state.get(RFID_SYNC_VAR, {}) or {}
+        for instance in self.instances:
+            if str(instance.instance_num) in saved_rfid:
+                instance.rfid_inventory_sync_enabled = bool(saved_rfid[str(instance.instance_num)])
 
         # Optional adapter for Orca/Moonraker filament sync.
         self._moonraker_lane_sync = MoonrakerLaneSyncAdapter(
@@ -460,6 +466,18 @@ class AceManager:
                 f"ACE: Tools now start at T{get_tool_base()} "
                 f"(saved tool numbers moved from T{moved_from})"
             )
+
+    def set_rfid_sync(self, instance, enabled):
+        """ACE_ENABLE/DISABLE_RFID_SYNC: kept across restarts. Switching it on
+        reads the tags already in the slots, so they get their library profile."""
+        instance.rfid_inventory_sync_enabled = bool(enabled)
+        saved = dict(self.state.get(RFID_SYNC_VAR, {}) or {})
+        saved[str(instance.instance_num)] = bool(enabled)
+        self.state.set_and_save(RFID_SYNC_VAR, saved)
+        if enabled:
+            for idx, inv in enumerate(instance.inventory):
+                if inv and inv.get("rfid") and inv.get("status") == "ready":
+                    instance._query_rfid_full_data(idx)
 
     def logic(self, name):
         """SV08: a driver behaviour switched from Mainsail (ACE_SET_LOGIC), kept across

@@ -2373,14 +2373,14 @@ def _set_rfid_sync_for_instance_or_all(gcmd, enabled):
 
         manager = INSTANCE_MANAGERS[instance_num]
         instance = manager.instances[instance_num]
-        instance.rfid_inventory_sync_enabled = enabled
+        manager.set_rfid_sync(instance, enabled)
         gcmd.respond_info(f"ACE[{instance_num}]: RFID inventory sync {state_name}")
     else:
         count = 0
 
         def set_rfid(inst_num, manager, instance):
             nonlocal count
-            instance.rfid_inventory_sync_enabled = enabled
+            manager.set_rfid_sync(instance, enabled)
             count += 1
 
         for_each_instance(set_rfid)

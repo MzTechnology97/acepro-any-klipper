@@ -203,6 +203,11 @@ def spools_from_status(status, instance_count):
                 "colour": rgb_to_hex(slot.get("color") or [128, 128, 128]),
                 "temp": slot.get("temp") or 0,
                 "rfid": bool(slot.get("rfid")),
+                # filament library: the OrcaSlicer preset id the printer agent publishes for Sync
+                "orca_filament_id": str(slot.get("orca_filament_id") or ""),
+                "name": str(slot.get("name") or ""),
+                "brand": str(slot.get("brand") or ""),
+                "sku": str(slot.get("sku") or ""),
             })
     return spools
 

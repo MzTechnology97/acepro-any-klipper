@@ -212,5 +212,19 @@ class TestOrca(LibraryCase):
         self.assertEqual(self.lib.material_orca_id("petg"), self.lib.get("GEN-PETG")["orca_filament_id"])
 
 
+class TestRfidSyncSwitch(unittest.TestCase):
+    def test_saved_and_reads_tags_when_switched_on(self):
+        m = AceManager.__new__(AceManager)
+        m.state = Mock()
+        m.state.get = Mock(return_value={})
+        inst = Mock()
+        inst.instance_num = 0
+        inst.inventory = [{"rfid": True, "status": "ready"}, {"status": "ready"}, {}, {}]
+        m.set_rfid_sync(inst, True)
+        self.assertTrue(inst.rfid_inventory_sync_enabled)
+        m.state.set_and_save.assert_called_with("ace_rfid_sync", {"0": True})
+        inst._query_rfid_full_data.assert_called_once_with(0)
+
+
 if __name__ == "__main__":
     unittest.main()
