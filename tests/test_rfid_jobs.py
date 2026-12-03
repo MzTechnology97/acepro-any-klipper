@@ -222,3 +222,11 @@ class RfidJobs2Tests(RfidJobsTests):
         ace.send_request.call_args.args[1](dict(code=2, result=dict(available=False)))
         self.assertEqual(AceInstance._rfid_lease_tick(ace, 0.3), 60.3)
         self.assertEqual(ace.send_request.call_count, 1)
+
+    def test_refusal_messages(self):
+        busy = dict(available=True, blocked_mask=1, position_uncertain_mask=15, skipped_loaded_mask=0)
+        self.assertIn("reinserisci", commands._rfid_refusal_text(dict(code=3, result=busy)))
+        self.assertIn("slot caricato: 3", commands._rfid_refusal_text(
+            dict(code=3, result=dict(busy, blocked_mask=7, skipped_loaded_mask=8))))
+        self.assertIn("non disponibile", commands._rfid_refusal_text(dict(code=2, result=dict(available=False))))
+        self.assertIsNone(commands._rfid_refusal_text(dict(code=0, result=busy)))

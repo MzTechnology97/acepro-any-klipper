@@ -1768,8 +1768,30 @@ def _rfid_jobs_result(response):
     return dict(result)
 
 
+def _rfid_refusal_text(response):
+    """Readable cause of a refused scan_rfid (Jobs2 codes 2/3), or None."""
+    response = response or {}
+    r = response.get("result") if isinstance(response.get("result"), dict) else {}
+    code = response.get("code")
+    if code == 2 or r.get("available") is False:
+        return "rilettura RFID non disponibile sul firmware (contesto non allocato)"
+    if code != 3:
+        return None
+    loaded = r.get("skipped_loaded_mask") or 0
+    blocked = r.get("blocked_mask") or 0
+    if loaded:
+        slots = ", ".join(str(i) for i in range(4) if loaded & (1 << i))
+        return f"percorso condiviso occupato (slot caricato: {slots}): scarica il filamento e riprova"
+    if blocked & (r.get("position_uncertain_mask") or 0):
+        return "posizione del filamento sconosciuta per lo slot: togli e reinserisci la bobina"
+    return "ACE occupato o condizioni non sicure: riprova a ACE fermo"
+
+
 def _rfid_jobs_monitor(ace, response):
     _rfid_jobs_reply(ace, response)
+    reason = _rfid_refusal_text(response)
+    if reason:
+        ace.gcode.respond_info(f"ACE[{ace.instance_num}] RFID: scansione rifiutata, {reason}")
     result = _rfid_jobs_result(response)
     if result is None:
         raw = (response or {}).get("result")
