@@ -3429,6 +3429,10 @@ class AceInstance:
             ]:
                 if key in inv:
                     slot_data[key] = inv[key]
+            library = getattr(self.manager, "filament_library", None) if self.manager else None
+            if not slot_data.get("orca_filament_id") and inv.get("material") and library is not None:
+                # no profile: OrcaSlicer's generic preset of the material
+                slot_data["orca_filament_id"] = library.material_orca_id(inv["material"])
             slots_out.append(slot_data)
 
         status["slots"] = slots_out

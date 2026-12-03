@@ -15,10 +15,15 @@ import json
 import logging
 import os
 
+from .orca_presets import ORCA_ID_RE, OrcaPresetTable, clean_orca_id
+
+ORCA_ID_OK = ORCA_ID_RE.match
+
 LIBRARY_VERSION = 1
 SOURCES = ("user", "import", "rfid")
-CATALOG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                            "filament_catalog.json")
+HERE = os.path.dirname(os.path.abspath(__file__))
+CATALOG_PATH = os.path.join(HERE, "filament_catalog.json")
+ORCA_TABLE_PATH = os.path.join(HERE, "orca_sv08_filament_ids.json")
 
 
 class LibraryError(Exception):
@@ -95,8 +100,6 @@ def clean_entry(key, value):
                              + [value.get("rfid_code", "")]),
         "aliases": _codes(value.get("aliases") or [], exclude=fid),
         "spoolman_id": spoolman,
-        "orca_preset": str(value.get("orca_preset", "") or "").strip(),
-        "orca_filament_id": str(value.get("orca_filament_id", "") or "").strip(),
         "source": source if source in SOURCES else "user",
     }
 
@@ -155,11 +158,14 @@ def _read_entries(path, strict):
 
 
 class FilamentLibrary:
-    def __init__(self, path, catalog_path=CATALOG_PATH):
+    def __init__(self, path, catalog_path=CATALOG_PATH, orca_path=ORCA_TABLE_PATH):
         self.path = path
         self.error = ""
         self.user = {}
         self.system = {}
+        # OrcaSlicer filament_id chosen by the user per profile (system ones too)
+        self.orca_overrides = {}
+        self.orca = OrcaPresetTable(orca_path)
         self._mtime = None
         self._merged = None
         try:
@@ -191,7 +197,7 @@ class FilamentLibrary:
             self.error = ""
             return None
         try:
-            entries, _meta = _read_entries(self.path, strict=False)
+            entries, meta = _read_entries(self.path, strict=False)
         except LibraryError as exc:
             # Keep running on a damaged upload; every write is refused until fixed.
             self.error = str(exc)
@@ -199,6 +205,10 @@ class FilamentLibrary:
             return None
         self.error = ""
         self.user = {k: v for k, v in entries.items() if k not in self.system}
+        overrides = meta.get("orca_filament_ids")
+        self.orca_overrides = {
+            str(k).upper(): str(v) for k, v in (overrides if isinstance(overrides, dict) else {}).items()
+            if v and ORCA_ID_OK(v)}
         self._merged = None
         return previous
 
@@ -211,6 +221,7 @@ class FilamentLibrary:
             "description": ("ACE Pro filament library: custom profiles only. rfid_codes are tag "
                             "SKUs (a Bambu series prefix like A00 matches A00-*). Edit from "
                             "Mainsail or replace this file; it is reloaded automatically."),
+            "orca_filament_ids": dict(sorted(self.orca_overrides.items())),
             "materials": [self.user[k] for k in sorted(self.user)],
         }
         directory = os.path.dirname(self.path)
@@ -226,11 +237,43 @@ class FilamentLibrary:
 
     # --- view ---------------------------------------------------------------
     def merged(self):
+        """System and user profiles, decorated with their OrcaSlicer preset
+        (the decoration is never saved into the profiles)."""
         if self._merged is None:
             merged = dict(self.system)
             merged.update(self.user)
-            self._merged = merged
+            self._merged = {k: dict(v, **self._orca_fields(k, v)) for k, v in merged.items()}
         return self._merged
+
+    def _orca_fields(self, fid, entry):
+        default = self.orca.default_for(entry)
+        override = self.orca_overrides.get(fid, "")
+        effective = override or default
+        return {"orca_filament_id": effective, "orca_filament_id_default": default,
+                "orca_filament_id_custom": bool(override),
+                "orca_preset": self.orca.preset_name(effective)}
+
+    def set_orca(self, fid, orca_id):
+        """Set (or with "" reset) a profile's OrcaSlicer filament_id."""
+        fid = str(fid or "").strip().upper()
+        self.refresh()
+        entry = self.get(fid)
+        if entry is None:
+            raise LibraryError("Unknown filament %s" % fid)
+        try:
+            orca_id = clean_orca_id(orca_id)
+        except ValueError as exc:
+            raise LibraryError(str(exc))
+        if orca_id and orca_id != entry["orca_filament_id_default"]:
+            self.orca_overrides[fid] = orca_id
+        else:
+            self.orca_overrides.pop(fid, None)
+        self._merged = None
+        self.save()
+        return self.get(fid)
+
+    def material_orca_id(self, material):
+        return self.orca.material_default(material)
 
     def get(self, fid):
         return self.merged().get(str(fid or "").strip().upper())
@@ -251,11 +294,11 @@ class FilamentLibrary:
             owner = self._code_owner(code, skip=fid)
             if owner:
                 raise LibraryError("RFID code %s already belongs to %s" % (code, owner))
-        previous = self.user.get(fid)
+        previous = self.get(fid) if fid in self.user else None
         self.user[fid] = entry
         self._merged = None
         self.save()
-        return entry, previous
+        return self.get(fid), previous
 
     def delete(self, fid):
         fid = str(fid or "").strip().upper()
@@ -265,6 +308,7 @@ class FilamentLibrary:
         if fid not in self.user:
             return False
         del self.user[fid]
+        self.orca_overrides.pop(fid, None)
         self._merged = None
         self.save()
         return True
@@ -296,12 +340,12 @@ class FilamentLibrary:
         ordered = list(self.user.values()) + list(self.system.values())
         for entry in ordered:
             if sku == entry["id"] or sku in entry["rfid_codes"] or sku in entry["aliases"]:
-                return entry
+                return self.get(entry["id"])
         series = sku.split("-", 1)[0]
         if series != sku:
             for entry in ordered:
                 if series in entry["rfid_codes"]:
-                    return entry
+                    return self.get(entry["id"])
         return None
 
 

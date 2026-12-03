@@ -802,7 +802,6 @@ FILAMENT_PARAMS = {
     "TEMP": "target_temp", "MIN_TEMP": "min_temp", "MAX_TEMP": "max_temp",
     "BED_TEMP": "bed_temp", "PA": "pressure_advance", "MAX_FLOW": "max_flow",
     "LENGTH": "nominal_length_m", "SPOOLMAN_ID": "spoolman_id",
-    "ORCA_PRESET": "orca_preset", "ORCA_ID": "orca_filament_id",
 }
 
 
@@ -849,12 +848,32 @@ def cmd_ACE_FILAMENT_SET(gcmd):
             values[field] = [c for c in params[param].split(",") if c.strip()]
     if "SOURCE" in params:
         values["source"] = params["SOURCE"]
+    values = {k: v for k, v in values.items() if not k.startswith("orca_")}
     try:
         entry, previous = library.set(fid, values)
+        if "ORCA_ID" in params:
+            entry = library.set_orca(fid, params["ORCA_ID"].strip())
     except (LibraryError, OSError) as exc:
         raise gcmd.error(f"ACE_FILAMENT_SET: {exc}")
     manager.library_profile_changed(fid, entry, previous)
     gcmd.respond_info(f"Profilo {fid} salvato: {entry['brand']} {entry['name']} ({entry['material']})")
+
+
+def cmd_ACE_FILAMENT_ORCA_ID(gcmd):
+    """OrcaSlicer filament_id of a profile (system ones too); RESET=1 or an
+    empty ORCA_ID= goes back to the default from the SV08 preset table."""
+    manager, library = _library(gcmd)
+    params = gcmd.get_command_parameters() or {}
+    fid = str(params.get("ID", "")).strip().upper()
+    orca_id = "" if gcmd.get_int("RESET", 0) else str(params.get("ORCA_ID", "")).strip()
+    previous = library.get(fid)
+    try:
+        entry = library.set_orca(fid, orca_id)
+    except (LibraryError, OSError) as exc:
+        raise gcmd.error(f"ACE_FILAMENT_ORCA_ID: {exc}")
+    manager.library_profile_changed(fid, entry, previous)
+    gcmd.respond_info(f"Profilo {fid}: preset OrcaSlicer {entry['orca_preset'] or entry['orca_filament_id'] or '-'}"
+                      + (" (personalizzato)" if entry["orca_filament_id_custom"] else ""))
 
 
 def cmd_ACE_FILAMENT_DELETE(gcmd):
@@ -3078,8 +3097,10 @@ ACE_COMMANDS = [
     ("ACE_SAVE_INVENTORY", cmd_ACE_SAVE_INVENTORY, "Save inventory. INSTANCE="),
     ("ACE_FILAMENT_SET", cmd_ACE_FILAMENT_SET,
      "Library profile: ID= [MATERIAL= COLOR=#RRGGBB BRAND= NAME= TEMP= MIN_TEMP= MAX_TEMP= BED_TEMP= "
-     "PA= MAX_FLOW= LENGTH= RFID_CODES=a,b ALIASES= SPOOLMAN_ID= ORCA_PRESET= ORCA_ID=]"),
+     "PA= MAX_FLOW= LENGTH= RFID_CODES=a,b ALIASES= SPOOLMAN_ID= ORCA_ID=]"),
     ("ACE_FILAMENT_DELETE", cmd_ACE_FILAMENT_DELETE, "Delete a library profile: ID="),
+    ("ACE_FILAMENT_ORCA_ID", cmd_ACE_FILAMENT_ORCA_ID,
+     "OrcaSlicer filament_id of a profile: ID= ORCA_ID= or RESET=1"),
     ("ACE_FILAMENT_RELOAD", cmd_ACE_FILAMENT_RELOAD, "Reload the filament library file"),
     ("ACE_SLOT_ASSIGN", cmd_ACE_SLOT_ASSIGN,
      "Slot from a library profile: T=<tool> or INSTANCE= INDEX=, ID= [COLOR=] [LINK_TAG=1]"),

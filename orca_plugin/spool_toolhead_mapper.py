@@ -191,7 +191,8 @@ def spools_from_status(status, instance_count):
             slot = next((s for s in slots if s.get("index") == local), {}) or {}
             tool = slot.get("tool", unit * SLOTS_PER_ACE + local)
             status_text = slot.get("status") or "unknown"
-            material = slot.get("custom_name") or slot.get("material") or ""
+            # custom_name is the OrcaSlicer preset name (filament library), not a material
+            material = slot.get("material") or ""
             spools.append({
                 "tool": int(tool),
                 "unit": unit,

@@ -185,5 +185,32 @@ class TestCommands(LibraryCase):
         self.assertEqual((inv["sku"], inv["source"]), ("A00-P0", "manual"))
 
 
+class TestOrca(LibraryCase):
+    def test_default_override_and_reset(self):
+        basic = self.lib.get("BBL-PLA-BASIC")
+        self.assertEqual(basic["orca_preset"], "Bambu PLA Basic @System")
+        self.assertFalse(basic["orca_filament_id_custom"])
+        self.assertTrue(self.lib.get("GEN-PLA")["orca_preset"].startswith("Generic PLA @"))
+        generic_pla = self.lib.get("GEN-PLA")["orca_filament_id"]
+        entry = self.lib.set_orca("BBL-PLA-BASIC", generic_pla)       # system profiles too
+        self.assertTrue(entry["orca_filament_id_custom"])
+        with open(self.path) as f:
+            self.assertEqual(json.load(f)["orca_filament_ids"], {"BBL-PLA-BASIC": generic_pla})
+        reloaded = FilamentLibrary(self.path)
+        self.assertEqual(reloaded.get("BBL-PLA-BASIC")["orca_filament_id"], generic_pla)
+        entry = self.lib.set_orca("BBL-PLA-BASIC", "")
+        self.assertFalse(entry["orca_filament_id_custom"])
+        with self.assertRaises(LibraryError):
+            self.lib.set_orca("BBL-PLA-BASIC", "bad id!")
+
+    def test_tag_profile_carries_orca_id_and_material_fallback(self):
+        m = make_manager(self.lib, [[{}]])
+        m.library_resolve_tag(m.instances[0], 0, "A01-K1", "", None, "Bambu Lab", None)
+        inv = m.instances[0].inventory[0]
+        self.assertEqual(inv["custom_name"], "Bambu PLA Matte @System")
+        self.assertEqual(inv["orca_filament_id"], self.lib.get("BBL-PLA-MATTE")["orca_filament_id"])
+        self.assertEqual(self.lib.material_orca_id("petg"), self.lib.get("GEN-PETG")["orca_filament_id"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -269,6 +269,17 @@ class MoonrakerLaneSyncAdapter:
         if custom_name and has_filament:
             entry["filament_settings_id"] = custom_name
 
+        # Filament library (as K2-OpenHost): profile name and OrcaSlicer
+        # filament_id; a slot without a profile gets its material's generic preset.
+        if has_filament:
+            if inv.get("name"):
+                entry["name"] = str(inv["name"])
+            library = getattr(self.manager, "filament_library", None)
+            orca_id = inv.get("orca_filament_id") or (
+                library.material_orca_id(material) if library is not None else "")
+            if orca_id:
+                entry["orca_filament_id"] = orca_id
+
         nozzle_temp = self._safe_temp(inv.get("temp"))
         if nozzle_temp is not None:
             entry["nozzle_temp"] = nozzle_temp

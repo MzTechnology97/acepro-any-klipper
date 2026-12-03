@@ -3876,6 +3876,8 @@ class AceManager:
                 "box_tag_tools": self._box_tag_tools(),
                 "filaments": self.filament_library.merged(),
                 "filament_library": self.filament_library.status(),
+                "orca_presets": self.filament_library.orca.presets,
+                "orca_presets_source": self.filament_library.orca.source,
                 **tool_numbering,
             }
         except Exception:
@@ -3908,7 +3910,8 @@ class AceManager:
                 for fid in set(previous) | set(current):
                     if previous.get(fid) != current.get(fid):
                         self.library_profile_changed(
-                            fid, current.get(fid), previous.get(fid))
+                            fid, self.filament_library.get(fid) if fid in current else None,
+                            previous.get(fid))
         except Exception:
             logging.exception("ACE library: poll failed")
         return eventtime + self.LIBRARY_POLL_S
