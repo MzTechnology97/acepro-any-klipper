@@ -568,6 +568,12 @@ class AceInstance:
                 )
                 return
 
+            diag = result.get("rfid_diag")
+            if isinstance(diag, dict) and diag.get("partial") is True:
+                logging.info(f"ACE[{self.instance_num}]: Slot {slot_idx} partial RFID; "
+                             f"preserving inventory; rfid_diag={diag}")
+                return
+
             sku = result.get("sku", "")
             brand = result.get("brand", "")
             material = result.get("type", "")
@@ -2801,6 +2807,34 @@ class AceInstance:
                         self._pending_feed_assist_restore = feed_assist_was_active
                         self._feed_assist_restore_attempts = 0
 
+    def _maybe_poll_rfid_jobs(self):
+        info = getattr(self.serial_mgr, "device_info", None) or {}
+        if (info.get("fa_rfid_scan_jobs") not in (1, "1", True)
+                or not self.rfid_inventory_sync_enabled
+                or self.firmware_update_active
+                or self._is_printing_or_paused()
+                or self._feed_assist_index >= 0
+                or self._info.get("status") != "ready"
+                or getattr(self, "_rfid_job_token", None) is not None):
+            return
+        now = self.reactor.monotonic()
+        if now < getattr(self, "_rfid_jobs_next_poll", 0):
+            return
+        self._rfid_jobs_next_poll = now + 5.
+        from .commands import _rfid_jobs_result, _rfid_jobs_refresh
+        def reply(response):
+            if getattr(self, "_rfid_job_token", None) is not None:
+                return
+            result = _rfid_jobs_result(response)
+            if result is None:
+                return
+            previous = getattr(self, "_rfid_job_status", {})
+            self._rfid_job_status = result
+            if (not result["pending_mask"] and not result["active_slot_plus1"]
+                    and result != previous):
+                _rfid_jobs_refresh(self, result)
+        self.send_request(self.protocol.build_debug_request("scan_rfid", {}), reply)
+
     def _on_heartbeat_response(self, response):
         """Handle heartbeat response."""
         if response is None:
@@ -2818,6 +2852,7 @@ class AceInstance:
             except Exception as e:
                 logging.warning(f"ACE[{self.instance_num}]: input loss check failed: {e}")
             self._maybe_live_diagnostics()
+            self._maybe_poll_rfid_jobs()
 
             # Restore pending feed assist after first successful heartbeat
             self._maybe_restore_pending_feed_assist()
@@ -3382,6 +3417,7 @@ class AceInstance:
         status["instance"] = self.instance_num
         status["protocol"] = self.protocol_name
         status["rfid_sync_enabled"] = bool(self.rfid_inventory_sync_enabled)
+        status["rfid_job"] = dict(getattr(self, "_rfid_job_status", {}))
         status["feed_assist_slot"] = self._get_current_feed_assist_index()
         status["max_dryer_temperature"] = self.max_dryer_temperature
 

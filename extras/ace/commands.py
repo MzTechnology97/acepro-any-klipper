@@ -1683,6 +1683,172 @@ def cmd_ACE_DEBUG(gcmd):
     ace.send_request(request, callback)
 
 
+def _rfid_jobs_instance(gcmd):
+    ace = ace_get_instance(gcmd)
+    info = getattr(ace.serial_mgr, "device_info", None) or {}
+    if info.get("fa_rfid_scan_jobs") not in (1, "1", True):
+        raise gcmd.error("ACE firmware does not advertise RFID scan jobs")
+    if not ace.serial_mgr.is_connected():
+        raise gcmd.error("ACE is disconnected")
+    return ace
+
+
+def _rfid_jobs_reply(ace, response):
+    result = (response or {}).get("result")
+    if not isinstance(result, dict):
+        ace.gcode.respond_info("ACE RFID: unavailable or invalid response")
+        return
+    ace.gcode.respond_info("ACE RFID: " + json.dumps(response, default=str))
+
+
+def _rfid_jobs_refresh(ace, result):
+    if (result.get("pending_mask") != 0 or result.get("active_slot_plus1") != 0
+            or not ace.rfid_inventory_sync_enabled):
+        return
+    done = result.get("done_mask")
+    bad = [result.get(k) for k in ("no_tag_mask", "partial_mask",
+           "failed_mask", "blocked_mask")]
+    if not all(type(v) is int and 0 <= v <= 15 for v in [done] + bad):
+        return
+    for slot in range(4):
+        bit = 1 << slot
+        if done & bit and not any(v & bit for v in bad):
+            ace._query_rfid_full_data(slot)
+
+
+def _rfid_jobs_result(response):
+    result = (response or {}).get("result")
+    if (response or {}).get("code") != 0 or not isinstance(result, dict):
+        return None
+    if result.get("available") is not True:
+        return None
+    if type(result.get("scan_id")) is not int or result["scan_id"] <= 0:
+        return None
+    if type(result.get("pending_mask")) is not int or not 0 <= result["pending_mask"] <= 15:
+        return None
+    if type(result.get("active_slot_plus1")) is not int or not 0 <= result["active_slot_plus1"] <= 4:
+        return None
+    return dict(result)
+
+
+def _rfid_jobs_monitor(ace, response):
+    _rfid_jobs_reply(ace, response)
+    result = _rfid_jobs_result(response)
+    if result is None:
+        raw = (response or {}).get("result")
+        if isinstance(raw, dict):
+            ace._rfid_job_status = dict(raw, monitor_error=(response or {}).get("msg", "scan refused"))
+        return
+    ace._rfid_job_status = result
+    if not result["pending_mask"] and not result["active_slot_plus1"]:
+        _rfid_jobs_refresh(ace, result)
+        return
+    reactor = ace.reactor
+    token = object()
+    ace._rfid_job_token = token
+    scan_id = result["scan_id"]
+    deadline = reactor.monotonic() + 180.
+    inflight = {"since": None}
+
+    def stop(reason):
+        if ace._rfid_job_token is token:
+            ace._rfid_job_token = None
+            if reason:
+                ace._rfid_job_status = dict(ace._rfid_job_status, monitor_error=reason)
+                ace.gcode.respond_info("ACE RFID monitor: " + reason)
+
+    def reply(response):
+        if ace._rfid_job_token is not token:
+            return
+        inflight["since"] = None
+        result = _rfid_jobs_result(response)
+        if result is None:
+            stop("status unavailable; no motion retried")
+            return
+        if result["scan_id"] != scan_id:
+            stop("batch replaced; no motion retried")
+            return
+        ace._rfid_job_status = result
+        if not result["pending_mask"] and not result["active_slot_plus1"]:
+            stop(None)
+            _rfid_jobs_reply(ace, response)
+            _rfid_jobs_refresh(ace, result)
+
+    def poll(now):
+        if ace._rfid_job_token is not token:
+            return reactor.NEVER
+        if now >= deadline or not ace.serial_mgr.is_connected():
+            stop("timeout or disconnected; check firmware status")
+            return reactor.NEVER
+        if inflight["since"] is not None:
+            if now - inflight["since"] >= 15.:
+                stop("status reply timeout")
+                return reactor.NEVER
+        else:
+            inflight["since"] = now
+            ace.send_request(ace.protocol.build_debug_request("scan_rfid", {}), reply)
+        return now + 1.
+
+    reactor.register_timer(poll, reactor.monotonic() + 1.)
+
+
+def cmd_ACE_SCAN_RFID(gcmd):
+    """Request a bounded firmware RFID job. SLOT=0..3 or ALL=1."""
+    ace = _rfid_jobs_instance(gcmd)
+    params = gcmd.get_command_parameters()
+    if ("SLOT" in params) == ("ALL" in params):
+        raise gcmd.error("Specify SLOT=0..3 or ALL=1")
+    if "SLOT" in params:
+        slot = gcmd.get_int("SLOT", minval=0, maxval=3)
+        if not 0 <= slot < 4:
+            raise gcmd.error("Invalid RFID slot")
+        request = {"index": slot}
+    else:
+        if gcmd.get_int("ALL", minval=1, maxval=1) != 1:
+            raise gcmd.error("ALL must be 1")
+        request = {"all": 1}
+    manager = ace_get_manager(ace.instance_num)
+    if getattr(ace, "_rfid_job_token", None) is not None:
+        raise gcmd.error("RFID scan already being monitored")
+    if not all(sensor in manager.sensors for sensor in (SENSOR_TOOLHEAD, SENSOR_RDM)):
+        raise gcmd.error("RFID scan requires both shared-path sensors")
+    if ace._is_printing_or_paused() or ace.firmware_update_active:
+        raise gcmd.error("RFID scan requires idle printer")
+    if manager.state.get("ace_target_index", -1) != -1:
+        raise gcmd.error("RFID scan refused during tool change")
+    current = manager.state.get("ace_current_index", -1)
+    if current is None or not isinstance(current, int):
+        raise gcmd.error("Unknown loaded tool")
+    mask = 0
+    if current >= 0:
+        if get_instance_from_tool(current) != ace.instance_num:
+            raise gcmd.error("Shared filament path occupied")
+        slot = get_local_slot(current, ace.instance_num)
+        if not 0 <= slot < 4:
+            raise gcmd.error("Unknown loaded slot")
+        mask |= 1 << slot
+    if any(manager.get_switch_state(sensor) or manager.get_instant_switch_state(sensor)
+           for sensor in (SENSOR_TOOLHEAD, SENSOR_RDM)) and not mask:
+        raise gcmd.error("Shared filament path occupied or ownership unknown")
+    if ace._feed_assist_index >= 0:
+        raise gcmd.error("RFID scan refused while assist is active")
+    request["loaded_mask"] = mask
+    ace.send_request(ace.protocol.build_debug_request("scan_rfid", request),
+                     lambda response: _rfid_jobs_monitor(ace, response))
+
+
+def cmd_ACE_RFID_STATUS(gcmd):
+    """Read current/last RFID batch without initiating motion."""
+    ace = _rfid_jobs_instance(gcmd)
+    def callback(response):
+        _rfid_jobs_reply(ace, response)
+        result = _rfid_jobs_result(response)
+        if result is not None:
+            ace._rfid_job_status = result
+            _rfid_jobs_refresh(ace, result)
+    ace.send_request(ace.protocol.build_debug_request("scan_rfid", {}), callback)
+
+
 def cmd_ACE_SYNC_BENCH(gcmd):
     """SyncBench1 bench test only: free filament outlet, nozzle cold, never while printing.
     sync_feed on the assisted slot every PERIOD_MS for SECONDS, then stop_sync_feed
@@ -3139,6 +3305,8 @@ ACE_COMMANDS = [
      "Override saved in-flight toolchange target. TOOL=<n> (0-based) or TOOL=-1 for none"),
     ("ACE_DEBUG_SET_FILAMENT_STATE", cmd_ACE_DEBUG_SET_FILAMENT_STATE,
      "Override saved filament position. STATE=bowden|splitter|toolhead|nozzle (omit STATE= to query)"),
+    ("ACE_SCAN_RFID", cmd_ACE_SCAN_RFID, "Scan physical RFID SLOT=0..3 or ALL=1 [INSTANCE=]"),
+    ("ACE_RFID_STATUS", cmd_ACE_RFID_STATUS, "Read RFID job status and refresh successful slots [INSTANCE=]"),
     ("ACE_RFID_SYNC_STATUS", cmd_ACE_RFID_SYNC_STATUS, "Query RFID sync status. [INSTANCE=]"),
     ("ACE_DEBUG_INJECT_SENSOR_STATE", cmd_ACE_DEBUG_INJECT_SENSOR_STATE,
      "Inject sensor state for testing. TOOLHEAD=0/1 RDM=0/1 or RESET=1"),
