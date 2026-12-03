@@ -359,6 +359,20 @@ class RunoutMonitor:
 
         return active
 
+    def _release_feed_assist_after_print(self, state):
+        """SV08: an ended print (finished, cancelled, error) leaves the ACE free: with no
+        assist holding the unit, new spools preload at once and runtime settings apply."""
+        def stop(_eventtime):
+            for inst in getattr(self.manager, "instances", None) or []:
+                slot = getattr(inst, "_feed_assist_index", -1)
+                try:
+                    if slot >= 0 and inst._send_feed_assist_stop(slot):
+                        self.gcode.respond_info(
+                            f"ACE[{inst.instance_num}]: feed assist off on slot {slot} - print {state}")
+                except Exception as e:
+                    logging.warning(f"ACE: feed assist stop after the print failed: {e}")
+        self.reactor.register_callback(stop)  # stop waits for the ACE: not in this timer
+
     def _monitor_runout(self, eventtime):
         """
         Monitor filament runout during printing.
@@ -410,6 +424,9 @@ class RunoutMonitor:
                 clear = getattr(self.endless_spool, "clear_unusable", None)
                 if callable(clear):
                     clear()
+            if (old_print_state in ("printing", "paused")
+                    and raw_print_state in ("complete", "cancelled", "error")):
+                self._release_feed_assist_after_print(raw_print_state)
             # Resume safety net: re-verify feed assist on the loaded tool.
             # An ACE power cycle or klippy restart while paused can silently
             # lose feed assist — resuming then prints nothing (ACE2 clamps

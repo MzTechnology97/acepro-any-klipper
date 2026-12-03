@@ -183,6 +183,22 @@ class TestMonitorEdge(unittest.TestCase):
         manager.spool_handoff.start.assert_called_once_with(0)
 
 
+
+class TestAssistOffAfterPrint(unittest.TestCase):
+    """An ended print frees the ACE: new spools preload, runtime settings apply."""
+
+    def test_stops_the_assisted_slot_only(self):
+        mon = RunoutMonitor.__new__(RunoutMonitor)
+        mon.gcode = Mock()
+        mon.reactor = Mock()
+        mon.reactor.register_callback = lambda fn: fn(0.)
+        busy, idle = Mock(instance_num=0, _feed_assist_index=2), Mock(instance_num=1, _feed_assist_index=-1)
+        mon.manager = Mock(instances=[busy, idle])
+        mon._release_feed_assist_after_print("cancelled")
+        busy._send_feed_assist_stop.assert_called_once_with(2)
+        idle._send_feed_assist_stop.assert_not_called()
+        self.assertIn("print cancelled", mon.gcode.respond_info.call_args[0][0])
+
 if __name__ == "__main__":
     unittest.main()
 
