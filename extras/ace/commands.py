@@ -1778,12 +1778,9 @@ def _rfid_refusal_text(response):
     if code != 3:
         return None
     loaded = r.get("skipped_loaded_mask") or 0
-    blocked = r.get("blocked_mask") or 0
     if loaded:
         slots = ", ".join(str(i) for i in range(4) if loaded & (1 << i))
         return f"percorso condiviso occupato (slot caricato: {slots}): scarica il filamento e riprova"
-    if blocked & (r.get("position_uncertain_mask") or 0):
-        return "posizione del filamento sconosciuta per lo slot: togli e reinserisci la bobina"
     return "ACE occupato o condizioni non sicure: riprova a ACE fermo"
 
 
