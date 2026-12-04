@@ -273,6 +273,13 @@ class RfidJobs2gTests(unittest.TestCase):
         self.assertEqual(self.ace.send_request.call_args.args[0][1]["rfid_search_forward_max_mm"], 100)
         with self.assertRaises(ValueError):
             commands.cmd_ACE_SCAN_RFID(self.gcmd(SLOT=1, FORWARD_MAX=700))
+        with self.assertRaises(ValueError):  # STEP needs Jobs2i
+            commands.cmd_ACE_SCAN_RFID(self.gcmd(SLOT=1, STEP=25))
+        self.ace.serial_mgr.device_info["fa_rfid_segment_jobs"] = 5
+        with self.assertRaises(ValueError):
+            commands.cmd_ACE_SCAN_RFID(self.gcmd(SLOT=1, STEP=10))
+        commands.cmd_ACE_SCAN_RFID(self.gcmd(SLOT=1, STEP=25))
+        self.assertEqual(self.ace.send_request.call_args.args[0][1]["rfid_search_step_mm"], 25)
 
     def test_loaded_uses_650_and_no_watch(self):
         self._ready()

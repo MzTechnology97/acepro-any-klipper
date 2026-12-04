@@ -49,3 +49,8 @@ Firmware doc: OpenACE-Firmware docs/rfid-jobs2g.md (forward-referenced search).
 - Firmware stops the reverse at the first input absence behind the park and returns the filament to the park (`presence_stop`, reason 9 if the input stays uncovered: `position_uncertain`).
 - Reverse behind the park is capped by `rfid_search_behind_park_max_mm` (default 150).
 - Driver: while a scan job runs, a slot that reads `empty` (other than the loaded tool) is held, not applied; the next status after the scan decides. A presence stop is logged per slot.
+
+## Jobs2i (fa_rfid_segment_jobs >= 5)
+
+- Reverse reads sit half a step between the forward reads; `ACE_SCAN_RFID ... STEP=25..100` sets `rfid_search_step_mm` (volatile, until the ACE resets).
+- An input absence ahead of the origin longer than 300 ms stops the reads and returns exactly to the origin; uncertain only if the input stays absent. Event 60 records every read outcome.

@@ -1955,6 +1955,16 @@ def cmd_ACE_SCAN_RFID(gcmd):
             forward_max = -1
         if not 0 <= forward_max <= 650:
             raise gcmd.error("FORWARD_MAX must be 0..650")
+    step = None
+    if "STEP" in params:
+        try:
+            step = int(params["STEP"])
+        except (TypeError, ValueError):
+            step = -1
+        if not 25 <= step <= 100:
+            raise gcmd.error("STEP must be 25..100")
+        if not _rfid_segment_jobs(ace, 5):
+            raise gcmd.error("STEP needs OpenACE Jobs2i (fa_rfid_segment_jobs >= 5)")
     if ace._feed_assist_index >= 0:
         # idle with a loaded tool: firmware refuses an armed assist, so pause it until the batch ends
         ace._rfid_assist_restore = ace._feed_assist_index
@@ -1974,8 +1984,10 @@ def cmd_ACE_SCAN_RFID(gcmd):
     if forward:
         # loaded tool: the buffer trips at the splitter; nothing loaded: the RDM watch stops it
         fwd = forward_max if forward_max is not None else (650 if mask else 600)
-        ace.send_request(ace.protocol.build_debug_request(
-            "scan_rfid", {"host_idle": 1, "rfid_search_forward_max_mm": fwd}), send_scan)
+        config = {"host_idle": 1, "rfid_search_forward_max_mm": fwd}
+        if step is not None:
+            config["rfid_search_step_mm"] = step  # volatile in firmware: stays until the ACE resets
+        ace.send_request(ace.protocol.build_debug_request("scan_rfid", config), send_scan)
     else:
         send_scan()
 
