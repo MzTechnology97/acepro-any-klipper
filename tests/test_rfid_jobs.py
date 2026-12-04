@@ -251,3 +251,59 @@ class RfidJobs2Tests(RfidJobsTests):
             dict(code=3, result=dict(busy, blocked_mask=7, skipped_loaded_mask=8))))
         self.assertIn("non disponibile", commands._rfid_refusal_text(dict(code=2, result=dict(available=False))))
         self.assertIsNone(commands._rfid_refusal_text(dict(code=0, result=busy)))
+
+class RfidJobs2gTests(unittest.TestCase):
+    """Jobs2g: forward max before the scan, RDM watch sends forward_stop once per rising edge."""
+    setUp = RfidJobsTests.setUp
+    gcmd = RfidJobsTests.gcmd
+
+    def _ready(self):
+        self.ace.serial_mgr.device_info = {"fa_rfid_scan_jobs": 1, "fa_rfid_segment_jobs": 3}
+
+    def test_forward_max_then_scan(self):
+        self._ready()
+        commands.cmd_ACE_SCAN_RFID(self.gcmd(ALL=1))
+        cfg, cb = self.ace.send_request.call_args.args
+        self.assertEqual(cfg, ("scan_rfid", {"host_idle": 1, "rfid_search_forward_max_mm": 600}))
+        cb(dict(code=0, result={}))
+        self.assertEqual(self.ace.send_request.call_args.args[0],
+                         ("scan_rfid", {"all": 1, "loaded_mask": 0, "host_idle": 1}))
+        commands.cmd_ACE_SCAN_RFID(self.gcmd(SLOT=1, FORWARD_MAX=100))
+        self.assertEqual(self.ace.send_request.call_args.args[0][1]["rfid_search_forward_max_mm"], 100)
+        with self.assertRaises(ValueError):
+            commands.cmd_ACE_SCAN_RFID(self.gcmd(SLOT=1, FORWARD_MAX=700))
+
+    def test_loaded_uses_650_and_no_watch(self):
+        self._ready()
+        self.manager.state.get.side_effect = lambda key, default: 2 if key == "ace_current_index" else default
+        with patch.object(commands, "get_instance_from_tool", return_value=0),                 patch.object(commands, "get_local_slot", return_value=2):
+            commands.cmd_ACE_SCAN_RFID(self.gcmd(ALL=1))
+        cfg, cb = self.ace.send_request.call_args.args
+        self.assertEqual(cfg[1]["rfid_search_forward_max_mm"], 650)
+
+    def test_rdm_watch_stops_once_per_edge(self):
+        self._ready()
+        ace = self.ace
+        ace.reactor.monotonic.return_value = 0.
+        sensor = {"v": False}
+        self.manager.get_instant_switch_state.side_effect = lambda name: sensor["v"]
+        result = dict(available=True, scan_id=5, pending_mask=15, active_slot_plus1=1, done_mask=0,
+                      no_tag_mask=0, partial_mask=0, failed_mask=0, blocked_mask=0)
+        commands._rfid_jobs_monitor(ace, dict(code=0, result=result), watch_rdm=True)
+        timers = [c.args[0] for c in ace.reactor.register_timer.call_args_list]
+        watch = timers[0]
+        ace.send_request.reset_mock()
+        watch(0.1)
+        ace.send_request.assert_not_called()
+        sensor["v"] = True
+        watch(0.2); watch(0.3)
+        self.assertEqual(ace.send_request.call_count, 1)
+        self.assertEqual(ace.send_request.call_args.args[0], ("scan_rfid", {"forward_stop": 1, "host_idle": 1}))
+        sensor["v"] = False
+        watch(0.4)
+        sensor["v"] = True
+        watch(0.5)
+        self.assertEqual(ace.send_request.call_count, 2)
+        ace._rfid_job_token = None
+        self.assertEqual(watch(0.6), ace.reactor.NEVER)
+

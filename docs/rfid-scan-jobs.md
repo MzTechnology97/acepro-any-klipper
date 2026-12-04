@@ -31,3 +31,15 @@ partial/no-tag retry and metadata refresh. Keep Preload1b rollback available.
 - Events 57 rfid_scan_begin / 58 rfid_scan_end (count = scan_id, aux = slot).
 - Search motion stays at the firmware default rfid_search_max_mm=0
   (stationary reads only) until bench-validated; the driver does not set it.
+
+## Jobs2g (fa_rfid_segment_jobs >= 3)
+Firmware doc: OpenACE-Firmware docs/rfid-jobs2g.md (forward-referenced search).
+- Before each scan the driver sets `rfid_search_forward_max_mm`: 650 with a tool
+  loaded (the buffer trips at the splitter against the loaded strand), 600 with
+  nothing loaded. `ACE_SCAN_RFID ... FORWARD_MAX=0..650` overrides it.
+- Nothing loaded: while the batch runs the driver samples the sensor after the
+  splitter (RDM) every 20 ms and sends `{"forward_stop":1,"host_idle":1}` once per
+  rising edge. Each slot session pushes until that sensor, then returns to its park.
+- At the end of the batch the driver warns if the RDM sensor still sees filament.
+- The SV08 preload-park retract is not scheduled while an RFID batch is monitored.
+- Batch monitor timeout: 760 s (firmware budget 180 s per slot session).

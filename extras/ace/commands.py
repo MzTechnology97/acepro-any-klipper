@@ -1701,11 +1701,12 @@ def _rfid_jobs_reply(ace, response):
     ace.gcode.respond_info("ACE RFID: " + json.dumps(response, default=str))
 
 
-def _rfid_segment_jobs(ace):
-    """Jobs2 (fa_rfid_segment_jobs>=2): host idle lease and per-slot results."""
+def _rfid_segment_jobs(ace, level=2):
+    """Jobs2 (fa_rfid_segment_jobs>=2): host idle lease and per-slot results.
+    level 3 = Jobs2g forward-referenced search (forward max, forward_stop)."""
     info = getattr(ace.serial_mgr, "device_info", None) or {}
     try:
-        return int(info.get("fa_rfid_segment_jobs") or 0) >= 2
+        return int(info.get("fa_rfid_segment_jobs") or 0) >= level
     except (TypeError, ValueError):
         return False
 
@@ -1806,7 +1807,32 @@ def _rfid_schedule_assist_restore(ace):
         ace.reactor.register_callback(lambda eventtime: _rfid_restore_assist(ace))
 
 
-def _rfid_jobs_monitor(ace, response):
+def _rfid_watch_rdm(ace, token):
+    """Jobs2g, nothing loaded: stop the forward leg when the sensor after the splitter triggers.
+    One forward_stop per rising edge: each slot session pushes, trips it, then returns and clears it."""
+    reactor = ace.reactor
+    manager = ace_get_manager(ace.instance_num)
+    state = {"prev": bool(manager.get_instant_switch_state(SENSOR_RDM))}
+
+    def reply(response):
+        r = response or {}
+        ace.gcode.respond_info(f"ACE[{ace.instance_num}] RFID: sensore dopo lo splitter, stop spinta "
+                               + ("applicato" if r.get("code") == 0 else f"ignorato (code {r.get('code')})"))
+
+    def tick(now):
+        if ace._rfid_job_token is not token:
+            return reactor.NEVER
+        cur = bool(manager.get_instant_switch_state(SENSOR_RDM))
+        if cur and not state["prev"]:
+            ace.send_request(ace.protocol.build_debug_request(
+                "scan_rfid", {"forward_stop": 1, "host_idle": 1}), reply)
+        state["prev"] = cur
+        return now + 0.02
+
+    reactor.register_timer(tick, reactor.monotonic() + 0.02)
+
+
+def _rfid_jobs_monitor(ace, response, watch_rdm=False):
     _rfid_jobs_reply(ace, response)
     reason = _rfid_refusal_text(response)
     if reason:
@@ -1827,8 +1853,11 @@ def _rfid_jobs_monitor(ace, response):
     token = object()
     ace._rfid_job_token = token
     scan_id = result["scan_id"]
-    deadline = reactor.monotonic() + 180.
+    # Jobs2g: firmware budget is 180 s per slot session (search + return)
+    deadline = reactor.monotonic() + (190. * 4 if _rfid_segment_jobs(ace, 3) else 180.)
     inflight = {"since": None}
+    if watch_rdm:
+        _rfid_watch_rdm(ace, token)
 
     def stop(reason):
         if ace._rfid_job_token is token:
@@ -1854,6 +1883,9 @@ def _rfid_jobs_monitor(ace, response):
             stop(None)
             _rfid_jobs_reply(ace, response)
             _rfid_jobs_refresh(ace, result)
+            if watch_rdm and ace_get_manager(ace.instance_num).get_instant_switch_state(SENSOR_RDM):
+                ace.gcode.respond_info(f"ACE[{ace.instance_num}] RFID: ATTENZIONE, il sensore dopo lo "
+                                       "splitter vede ancora filamento a scansione finita")
 
     def poll(now):
         if ace._rfid_job_token is not token:
@@ -1911,6 +1943,14 @@ def cmd_ACE_SCAN_RFID(gcmd):
     if any(manager.get_switch_state(sensor) or manager.get_instant_switch_state(sensor)
            for sensor in (SENSOR_TOOLHEAD, SENSOR_RDM)) and not mask:
         raise gcmd.error("Shared filament path occupied or ownership unknown")
+    forward_max = None
+    if "FORWARD_MAX" in params:
+        try:
+            forward_max = int(params["FORWARD_MAX"])
+        except (TypeError, ValueError):
+            forward_max = -1
+        if not 0 <= forward_max <= 650:
+            raise gcmd.error("FORWARD_MAX must be 0..650")
     if ace._feed_assist_index >= 0:
         # idle with a loaded tool: firmware refuses an armed assist, so pause it until the batch ends
         ace._rfid_assist_restore = ace._feed_assist_index
@@ -1918,8 +1958,22 @@ def cmd_ACE_SCAN_RFID(gcmd):
     request["loaded_mask"] = mask
     if _rfid_segment_jobs(ace):
         request["host_idle"] = 1  # Jobs2 refuses manual motion without the lease
-    ace.send_request(ace.protocol.build_debug_request("scan_rfid", request),
-                     lambda response: _rfid_jobs_monitor(ace, response))
+
+    def send_scan(response=None):
+        if response is not None and response.get("code") != 0:
+            ace.gcode.respond_info(f"ACE[{ace.instance_num}] RFID: limite spinta non applicato "
+                                   f"({response.get('msg')}), uso quello del firmware")
+        ace.send_request(ace.protocol.build_debug_request("scan_rfid", request),
+                         lambda r: _rfid_jobs_monitor(ace, r, watch_rdm=forward and not mask))
+
+    forward = _rfid_segment_jobs(ace, 3)
+    if forward:
+        # loaded tool: the buffer trips at the splitter; nothing loaded: the RDM watch stops it
+        fwd = forward_max if forward_max is not None else (650 if mask else 600)
+        ace.send_request(ace.protocol.build_debug_request(
+            "scan_rfid", {"host_idle": 1, "rfid_search_forward_max_mm": fwd}), send_scan)
+    else:
+        send_scan()
 
 
 def cmd_ACE_RFID_STATUS(gcmd):

@@ -2573,7 +2573,9 @@ class AceInstance:
                         if new_status == AceSlotStateMachineState.READY.value and old_status in (
                                 AceSlotStateMachineState.EMPTY.value,
                                 AceSlotStateMachineState.PRELOAD.value,
-                                AceSlotStateMachineState.IDENTIFYING.value):
+                                AceSlotStateMachineState.IDENTIFYING.value) and (
+                                getattr(self, "_rfid_job_token", None) is None):
+                            # RFID scan: the firmware returns the filament to its own park
                             self._schedule_preload_park(idx)
 
                         # Log the state transition
