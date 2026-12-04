@@ -401,9 +401,13 @@ class AceInstance:
                 # restart and refuses every setting while it does: stop it once, write
                 # again, and let the heartbeat restore it (held until the write is done).
                 slot = getattr(self, "_feed_assist_index", -1)
+                if slot < 0:  # host restart: the ACE still assists the slot queued for restore
+                    slot = getattr(self, "_pending_feed_assist_restore", -1)
                 if (attempt or slot < 0 or self._is_printing_or_paused()
-                        or not any("feed assist owns the unit" in line for line in lines)
-                        or not self._send_feed_assist_stop(slot)):
+                        or not any("feed assist owns the unit" in line for line in lines)):
+                    return False
+                self._feed_assist_index = slot
+                if not self._send_feed_assist_stop(slot):
                     return False
                 self._pending_feed_assist_restore = slot
                 self._feed_assist_restore_attempts = 0

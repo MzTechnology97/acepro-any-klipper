@@ -218,3 +218,26 @@ class TestRuntimeSettingsPauseAssist(unittest.TestCase):
     def test_retry_does_not_pause_again(self):
         inst = self._run("standby", attempt=1)
         inst._send_feed_assist_stop.assert_not_called()
+
+
+class TestRuntimeSettingsPauseAfterHostRestart(TestRuntimeSettingsPauseAssist):
+    """After a host restart the driver's index is -1 while the ACE still assists
+    the slot queued for restore: that slot is the one paused."""
+
+    def test_uses_pending_restore_slot(self):
+        inst = make(state="standby")
+        inst._feed_assist_index = -1
+        inst._pending_feed_assist_restore = 3
+        inst._is_printing_or_paused = Mock(return_value=False)
+        inst.runtime_setting = lambda name: {"preload_mm": 600, "auto_preload_mode": 0}.get(name, -1)
+        inst.serial_mgr = Mock(device_info={})
+        inst._send_feed_assist_stop = Mock(return_value=True)
+        inst.reactor.monotonic = Mock(return_value=50.0)
+        diag = Mock()
+        diag.runtime_config = lambda writes, cb: cb([f"{n}={v}: busy (feed assist owns the unit)" for n, v in writes])
+        inst._assist_diag = diag
+        with patch("ace.assist_diag.runtime_keys", return_value={"preload_mm": 0, "auto_preload_mode": 0}), \
+                patch("ace.assist_diag.preload_mode_supported", return_value=True):
+            inst.apply_runtime_settings()
+        inst._send_feed_assist_stop.assert_called_once_with(3)
+        self.assertEqual(inst._pending_feed_assist_restore, 3)
