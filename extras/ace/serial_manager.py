@@ -666,12 +666,21 @@ class AceSerialManager:
 
         # Shared-bus transports defer info queries to the bus session
         if not transport.shared_bus:
-            self.send_request(
-                request=self.protocol.build_get_info_request(),
-                callback=lambda response: self._log_info_response(response)
-            )
+            self._request_connect_info(3)
 
         return True
+
+    def _request_connect_info(self, retries):
+        def on_info(response):
+            # A freshly flashed/booting ACE can time out the first get_info;
+            # an empty device_info hides the firmware capabilities, so ask again.
+            if response is None and retries > 0 and self.is_connected():
+                self.reactor.register_callback(
+                    lambda e: self._request_connect_info(retries - 1),
+                    self.reactor.monotonic() + 2.0)
+                return
+            self._log_info_response(response)
+        self.send_request(request=self.protocol.build_get_info_request(), callback=on_info)
 
     def _log_info_response(self, response):
         """
