@@ -161,3 +161,22 @@ class TestStartReply(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestRestoreWaitsForRuntimeSettings(unittest.TestCase):
+    """Outside a print the reconnect restore waits for apply_runtime_settings:
+    the ACE refuses runtime settings while assist owns the unit."""
+
+    def test_hold_defers_then_releases(self):
+        inst = make(state="standby")
+        inst._pending_feed_assist_restore = 3
+        inst._manager_owns_assist_state = Mock(return_value=False)
+        inst.reactor.monotonic = Mock(return_value=100.0)
+        inst._runtime_apply_until = 120.0
+        inst._maybe_restore_pending_feed_assist()
+        self.assertEqual(inst._pending_feed_assist_restore, 3)   # still queued
+        inst._runtime_apply_until = 0.                           # settings applied
+        inst._is_slot_empty = Mock(return_value=True)            # stop right after the hold check
+        inst._device_status_seen = True
+        inst._maybe_restore_pending_feed_assist()
+        self.assertEqual(inst._pending_feed_assist_restore, -1)  # restore went ahead

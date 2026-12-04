@@ -345,6 +345,7 @@ class AceInstance:
             return False
 
     RUNTIME_RETRY_S = 10.0
+    RUNTIME_APPLY_HOLD_S = 20.0  # longest a reconnect holds the assist restore for the settings
     RUNTIME_RETRIES = 5
 
     def apply_runtime_settings(self, attempt=0):
@@ -378,6 +379,7 @@ class AceInstance:
             elif mode >= 0:
                 writes.append(("auto_preload_mode", mode))
             if not writes:
+                self._runtime_apply_until = 0.
                 return False
             diag = getattr(self, "_assist_diag", None)
             if diag is None:
@@ -394,6 +396,7 @@ class AceInstance:
                         self.reactor.monotonic() + self.RUNTIME_RETRY_S)
 
             def report(lines):
+                self._runtime_apply_until = 0.
                 lines = notes + lines
                 # mode 3 is refused while a preload is queued or an insertion pending
                 if mode >= 0 and f"auto_preload_mode={mode}: ok" not in lines:
@@ -406,6 +409,7 @@ class AceInstance:
                 if f"preload_mm={preload}: ok" in lines:
                     diag.runtime_config([("auto_preload_mode", mode)], lambda more: report(lines + more))
                     return
+                self._runtime_apply_until = 0.
                 self.gcode.respond_info(
                     f"ACE[{self.instance_num}]: runtime setting from the config: "
                     + "; ".join(notes + lines + ["automatic preload left off until preload_mm"
@@ -415,6 +419,7 @@ class AceInstance:
             diag.runtime_config(writes, then_enable if gated else report)
             return True
         except Exception as e:
+            self._runtime_apply_until = 0.
             logging.warning(f"ACE[{self.instance_num}]: runtime settings not applied: {e}")
             return False
 
@@ -3213,6 +3218,10 @@ class AceInstance:
         # toolchange or validation made it stale.
         if self._manager_owns_assist_state():
             return
+        # The ACE refuses runtime settings while assist owns the unit, so outside
+        # a print the restore waits for apply_runtime_settings (capped by the deadline).
+        if getattr(self, "_runtime_apply_until", 0.) > self.reactor.monotonic():
+            return
 
         slot = self._pending_feed_assist_restore
         self._pending_feed_assist_restore = -1  # Clear before attempting
@@ -3424,6 +3433,8 @@ class AceInstance:
             )
         # SV08: the event history survives a USB drop but not an ACE reset -
         # read it once get_info has told what the firmware supports
+        if not self._is_printing_or_paused():
+            self._runtime_apply_until = self.reactor.monotonic() + self.RUNTIME_APPLY_HOLD_S
         self.reactor.register_callback(
             lambda eventtime: (self.apply_runtime_settings(), self.capture_diagnostics("reconnected")),
             self.reactor.monotonic() + 5.0)
