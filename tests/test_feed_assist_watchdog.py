@@ -241,3 +241,14 @@ class TestRuntimeSettingsPauseAfterHostRestart(TestRuntimeSettingsPauseAssist):
             inst.apply_runtime_settings()
         inst._send_feed_assist_stop.assert_called_once_with(3)
         self.assertEqual(inst._pending_feed_assist_restore, 3)
+
+
+class TestRestoreWaitsForRfidScan(unittest.TestCase):
+    def test_scan_defers_restore(self):
+        inst = make(state="standby")
+        inst._pending_feed_assist_restore = 3
+        inst._manager_owns_assist_state = Mock(return_value=False)
+        inst.reactor.monotonic = Mock(return_value=100.0)
+        inst._rfid_job_token = object()
+        inst._maybe_restore_pending_feed_assist()
+        self.assertEqual(inst._pending_feed_assist_restore, 3)

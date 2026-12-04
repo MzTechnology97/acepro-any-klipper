@@ -3250,6 +3250,9 @@ class AceInstance:
         # a print the restore waits for apply_runtime_settings (capped by the deadline).
         if getattr(self, "_runtime_apply_until", 0.) > self.reactor.monotonic():
             return
+        # An RFID scan owns the feed motor and selector; it restores assist itself.
+        if getattr(self, "_rfid_job_token", None) is not None:
+            return
 
         slot = self._pending_feed_assist_restore
         self._pending_feed_assist_restore = -1  # Clear before attempting
