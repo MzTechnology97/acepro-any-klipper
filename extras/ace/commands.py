@@ -1723,6 +1723,10 @@ def _rfid_slot_result(ace, scan_id, slot):
         ace._rfid_slot_results = results
         if r.get("tag_valid") is True and ace.rfid_inventory_sync_enabled:
             ace._query_rfid_full_data(slot)
+        if r.get("presence_stop") and not r.get("position_uncertain"):
+            ace.gcode.respond_info(
+                f"ACE[{ace.instance_num}]: slot {slot}: ingresso scoperto dietro il park, "
+                f"retromarcia fermata e filamento riportato al park")
         if r.get("position_uncertain"):
             ace.gcode.respond_info(
                 f"ACE[{ace.instance_num}]: slot {slot}: posizione del filamento incerta dopo la "

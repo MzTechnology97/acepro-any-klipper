@@ -308,3 +308,18 @@ class RfidJobs2gTests(unittest.TestCase):
         ace._rfid_job_token = None
         self.assertEqual(watch(0.6), ace.reactor.NEVER)
 
+class RfidHoldEmptyTests(unittest.TestCase):
+    """Jobs2h: an empty seen during a scan is held until the scan ends; the loaded tool never is."""
+    def test_hold(self):
+        from ace import instance
+        hold = instance.AceInstance._rfid_hold_empty
+        me = Mock(instance_num=0, tool_offset=0, _rfid_job_token=None, _rfid_empty_held=None)
+        me.manager.state.get.side_effect = lambda key, default: 3 if key == "ace_current_index" else default
+        self.assertFalse(hold(me, 1, "ready", "empty"))  # no scan: real empty
+        me._rfid_job_token = object()
+        self.assertTrue(hold(me, 1, "ready", "empty"))
+        self.assertTrue(hold(me, 1, "ready", "empty"))
+        self.assertEqual(me.gcode.respond_info.call_count, 1)  # logged once per scan
+        self.assertFalse(hold(me, 3, "ready", "empty"))  # loaded tool
+        self.assertFalse(hold(me, 1, "empty", "empty"))
+        self.assertFalse(hold(me, 1, "ready", "feeding"))

@@ -2448,6 +2448,27 @@ class AceInstance:
             + f", assist slot {self._feed_assist_index}"
             f" count {info.get('feed_assist_count')}")
 
+    def _rfid_hold_empty(self, idx, old_status, new_status):
+        """Jobs2h: an empty seen while an RFID scan moves the filament is not
+        confirmed (stock presence monitor blips); the scan result decides it.
+        The loaded tool is never held: scans keep it stationary."""
+        token = getattr(self, "_rfid_job_token", None)
+        empty = AceSlotStateMachineState.EMPTY.value
+        if token is None or new_status != empty or old_status == empty:
+            return False
+        if (self.manager is not None and self.manager.state.get(
+                "ace_current_index", -1) == self.tool_offset + idx):
+            return False
+        held = getattr(self, "_rfid_empty_held", None)
+        if not held or held[0] is not token:
+            held = self._rfid_empty_held = (token, set())
+        if idx not in held[1]:
+            held[1].add(idx)
+            self.gcode.respond_info(
+                f"ACE[{self.instance_num}]: slot {idx} letto vuoto durante la scansione RFID: "
+                f"non confermato, decide il risultato della scansione")
+        return True
+
     def _status_update_callback(self, response):
         """Handle status updates from ACE hardware."""
         inventory_changed = False
@@ -2514,6 +2535,8 @@ class AceInstance:
                         slot.get("status"),
                         default=AceSlotStateMachineState.EMPTY.value,
                     )
+                    if self._rfid_hold_empty(idx, old_status, new_status):
+                        continue
 
                     # Detect state changes
                     if old_status != new_status:

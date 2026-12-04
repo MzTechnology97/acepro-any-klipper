@@ -43,3 +43,9 @@ Firmware doc: OpenACE-Firmware docs/rfid-jobs2g.md (forward-referenced search).
 - At the end of the batch the driver warns if the RDM sensor still sees filament.
 - The SV08 preload-park retract is not scheduled while an RFID batch is monitored.
 - Batch monitor timeout: 760 s (firmware budget 180 s per slot session).
+
+## Jobs2h (fa_rfid_segment_jobs >= 4)
+
+- Firmware stops the reverse at the first input absence behind the park and returns the filament to the park (`presence_stop`, reason 9 if the input stays uncovered: `position_uncertain`).
+- Reverse behind the park is capped by `rfid_search_behind_park_max_mm` (default 150).
+- Driver: while a scan job runs, a slot that reads `empty` (other than the loaded tool) is held, not applied; the next status after the scan decides. A presence stop is logged per slot.
