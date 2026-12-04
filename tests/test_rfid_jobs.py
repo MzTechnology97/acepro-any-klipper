@@ -265,9 +265,10 @@ class RfidJobs2gTests(unittest.TestCase):
         commands.cmd_ACE_SCAN_RFID(self.gcmd(ALL=1))
         cfg, cb = self.ace.send_request.call_args.args
         self.assertEqual(cfg, ("scan_rfid", {"host_idle": 1, "rfid_search_forward_max_mm": 600}))
-        cb(dict(code=0, result={}))
-        self.assertEqual(self.ace.send_request.call_args.args[0],
-                         ("scan_rfid", {"all": 1, "loaded_mask": 0, "host_idle": 1}))
+        cb(response=dict(code=0, result={}))  # SerialManager passes response= by keyword
+        req, scan_cb = self.ace.send_request.call_args.args
+        self.assertEqual(req, ("scan_rfid", {"all": 1, "loaded_mask": 0, "host_idle": 1}))
+        scan_cb(response=dict(code=3, result={"available": True}, msg="busy"))
         commands.cmd_ACE_SCAN_RFID(self.gcmd(SLOT=1, FORWARD_MAX=100))
         self.assertEqual(self.ace.send_request.call_args.args[0][1]["rfid_search_forward_max_mm"], 100)
         with self.assertRaises(ValueError):

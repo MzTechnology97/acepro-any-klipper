@@ -1964,7 +1964,7 @@ def cmd_ACE_SCAN_RFID(gcmd):
             ace.gcode.respond_info(f"ACE[{ace.instance_num}] RFID: limite spinta non applicato "
                                    f"({response.get('msg')}), uso quello del firmware")
         ace.send_request(ace.protocol.build_debug_request("scan_rfid", request),
-                         lambda r: _rfid_jobs_monitor(ace, r, watch_rdm=forward and not mask))
+                         lambda response: _rfid_jobs_monitor(ace, response, watch_rdm=forward and not mask))
 
     forward = _rfid_segment_jobs(ace, 3)
     if forward:
