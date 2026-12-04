@@ -180,3 +180,41 @@ class TestRestoreWaitsForRuntimeSettings(unittest.TestCase):
         inst._device_status_seen = True
         inst._maybe_restore_pending_feed_assist()
         self.assertEqual(inst._pending_feed_assist_restore, -1)  # restore went ahead
+
+
+class TestRuntimeSettingsPauseAssist(unittest.TestCase):
+    """The ACE refuses runtime settings while it assists the loaded slot: outside
+    a print the driver stops assist once, writes again and queues the restore."""
+
+    def _run(self, state, attempt=0):
+        inst = make(state=state)
+        inst._feed_assist_index = 3
+        inst._is_printing_or_paused = Mock(return_value=state in ("printing", "paused"))
+        inst.runtime_setting = lambda name: {"preload_mm": 600, "auto_preload_mode": 0}.get(name, -1)
+        inst.serial_mgr = Mock(device_info={})
+        inst._send_feed_assist_stop = Mock(return_value=True)
+        inst.reactor.monotonic = Mock(return_value=50.0)
+        diag = Mock()
+        diag.runtime_config = lambda writes, cb: cb([f"{n}={v}: busy (feed assist owns the unit, feed assist active)"
+                                                     for n, v in writes])
+        inst._assist_diag = diag
+        with patch("ace.assist_diag.runtime_keys", return_value={"preload_mm": 0, "auto_preload_mode": 0}), \
+                patch("ace.assist_diag.preload_mode_supported", return_value=True):
+            inst.apply_runtime_settings(attempt)
+        return inst
+
+    def test_standby_pauses_assist_and_retries(self):
+        inst = self._run("standby")
+        inst._send_feed_assist_stop.assert_called_once_with(3)
+        self.assertEqual(inst._pending_feed_assist_restore, 3)
+        self.assertGreater(inst._runtime_apply_until, 50.0)
+        inst.reactor.register_callback.assert_called_once()
+
+    def test_printing_never_touches_assist(self):
+        inst = self._run("printing")
+        inst._send_feed_assist_stop.assert_not_called()
+        self.assertEqual(inst._pending_feed_assist_restore, -1)
+
+    def test_retry_does_not_pause_again(self):
+        inst = self._run("standby", attempt=1)
+        inst._send_feed_assist_stop.assert_not_called()

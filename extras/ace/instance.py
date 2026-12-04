@@ -346,6 +346,7 @@ class AceInstance:
 
     RUNTIME_RETRY_S = 10.0
     RUNTIME_APPLY_HOLD_S = 20.0  # longest a reconnect holds the assist restore for the settings
+    RUNTIME_ASSIST_PAUSE_S = 2.0  # assist stop to settings write
     RUNTIME_RETRIES = 5
 
     def apply_runtime_settings(self, attempt=0):
@@ -395,7 +396,28 @@ class AceInstance:
                         lambda e: self.apply_runtime_settings(attempt + 1),
                         self.reactor.monotonic() + self.RUNTIME_RETRY_S)
 
+            def pause_assist(lines):
+                # Outside a print the ACE keeps assisting the loaded slot across a host
+                # restart and refuses every setting while it does: stop it once, write
+                # again, and let the heartbeat restore it (held until the write is done).
+                slot = getattr(self, "_feed_assist_index", -1)
+                if (attempt or slot < 0 or self._is_printing_or_paused()
+                        or not any("feed assist owns the unit" in line for line in lines)
+                        or not self._send_feed_assist_stop(slot)):
+                    return False
+                self._pending_feed_assist_restore = slot
+                self._feed_assist_restore_attempts = 0
+                self._runtime_apply_until = self.reactor.monotonic() + self.RUNTIME_APPLY_HOLD_S
+                self.gcode.respond_info(
+                    f"ACE[{self.instance_num}]: feed assist on slot {slot} paused to write the runtime settings")
+                self.reactor.register_callback(
+                    lambda e: self.apply_runtime_settings(attempt + 1),
+                    self.reactor.monotonic() + self.RUNTIME_ASSIST_PAUSE_S)
+                return True
+
             def report(lines):
+                if pause_assist(lines):
+                    return
                 self._runtime_apply_until = 0.
                 lines = notes + lines
                 # mode 3 is refused while a preload is queued or an insertion pending
@@ -408,6 +430,8 @@ class AceInstance:
             def then_enable(lines):
                 if f"preload_mm={preload}: ok" in lines:
                     diag.runtime_config([("auto_preload_mode", mode)], lambda more: report(lines + more))
+                    return
+                if pause_assist(lines):
                     return
                 self._runtime_apply_until = 0.
                 self.gcode.respond_info(
