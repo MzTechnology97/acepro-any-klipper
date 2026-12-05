@@ -8,8 +8,12 @@ Estimate = nominal length - filament the extruder used while the spool was
 the loaded one, measured from print_stats.filament_used (prints only: manual
 extrusion and purges outside a print are not counted).
 
-Nominal length: the library profile's nominal_length_m, else the reference
-length of the material for a 1 kg 1.75 mm spool, else 330 m.
+Nominal length, first known of (K2-OpenHost order, plus spool weight):
+  1. the tag's length (OpenACE field filament_length_m, once it reads it)
+  2. the library profile's nominal_length_m
+  3. the net weight (tag spool_weight_g, else profile nominal_weight_g)
+     turned into metres with the material's generic density
+  4. a 1 kg spool of the material (generic profile density), else 330 m
 
 shortcut: the ACE firmware exposes no tag UID, so the estimate follows the
 spool in its slot: removing it ends the estimate and a spool moved to another
@@ -23,17 +27,19 @@ STATE_KEY = "ace_spool_remaining"
 SAMPLE_S = 5.0
 SAVE_EVERY_M = 0.5
 
-# metres in a 1 kg, 1.75 mm spool (same table as K2-OpenHost's box_materials)
+# metres in a 1 kg, 1.75 mm spool (same table as K2-OpenHost's box_materials,
+# from the generic profiles' densities: 1000 / (density * 2.405 cm3/m))
 SPOOL_LENGTH_M = {
     "ABS": 400.0, "ASA": 390.0, "HIPS": 400.0, "PA": 365.0, "PA-CF": 355.0,
     "PC": 345.0, "PCTG": 340.0, "PETG": 327.0, "PETG-CF": 320.0,
     "PLA": 335.0, "PLA-CF": 320.0, "PP": 460.0, "PVA": 340.0, "TPU": 345.0,
 }
 FALLBACK_M = 330.0
+DEFAULT_WEIGHT_G = 1000.0
 
 
 def material_length_m(material):
-    """Reference length for a material name, by exact name then family (PLA-SILK -> PLA)."""
+    """Length of a 1 kg spool of a material, by exact name then family (PLA-SILK -> PLA)."""
     name = str(material or "").strip().upper()
     if name in SPOOL_LENGTH_M:
         return SPOOL_LENGTH_M[name]
@@ -44,6 +50,19 @@ def material_length_m(material):
         if key in SPOOL_LENGTH_M:
             return SPOOL_LENGTH_M[key]
     return FALLBACK_M
+
+
+def grams_per_m(material):
+    """Generic density of a material as grams per metre of 1.75 mm filament."""
+    return DEFAULT_WEIGHT_G / material_length_m(material)
+
+
+def _positive(value):
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return None
+    return value if value > 0 else None
 
 
 def spool_signature(inv):
@@ -109,14 +128,25 @@ class SpoolRemaining:
             for local, inv in enumerate(ace.inventory):
                 yield get_tool_offset(inst_num) + local, inv or {}
 
-    def nominal_m(self, inv):
+    def nominal(self, inv):
+        """(metres on a full spool, source) of the spool in a slot."""
         fid = inv.get("filament_id")
-        entry = self.manager.filament_library.get(fid) if fid else None
-        length = (entry or {}).get("nominal_length_m")
-        return float(length) if length else material_length_m(inv.get("material"))
+        profile = (self.manager.filament_library.get(fid) if fid else None) or {}
+        length = _positive(inv.get("filament_length_m"))
+        if length:
+            return length, "tag"
+        length = _positive(profile.get("nominal_length_m"))
+        if length:
+            return length, "profile"
+        weight = _positive(inv.get("spool_weight_g")) or _positive(profile.get("nominal_weight_g"))
+        material = profile.get("material") or inv.get("material")
+        if weight:
+            return round(weight / grams_per_m(material), 1), "weight"
+        return material_length_m(material), "material"
 
     def sync_slots(self):
-        """A slot that emptied ends its spool's estimate; a new spool starts full."""
+        """A slot that emptied ends its spool's estimate; a new spool starts full;
+        an edited profile or a newly read tag rescales the length at the same percentage."""
         changed = False
         seen = set()
         for tool, inv in self._slots():
@@ -128,8 +158,15 @@ class SpoolRemaining:
                 if entry is not None and inv.get("status") == "empty":
                     del self.data[key]
                     changed = True
-            elif entry is None or entry.get("sig") != sig:
-                self.data[key] = {"sig": sig, "total_m": self.nominal_m(inv), "used_m": 0.0}
+                continue
+            total, source = self.nominal(inv)
+            if entry is None or entry.get("sig") != sig:
+                self.data[key] = {"sig": sig, "total_m": total, "used_m": 0.0, "src": source}
+                changed = True
+            elif entry.get("src") != "manual" and entry.get("total_m") != total:
+                old = float(entry.get("total_m") or total)
+                entry["used_m"] = round(float(entry.get("used_m") or 0.0) * total / old, 3)
+                entry.update(total_m=total, src=source)
                 changed = True
         for key in [k for k in self.data if k not in seen]:
             del self.data[key]
@@ -137,15 +174,22 @@ class SpoolRemaining:
         if changed:
             self.save()
 
-    def set_spool(self, tool, total_m=None, percent=None):
+    def set_spool(self, tool, total_m=None, percent=None, weight_g=None):
         """ACE_SPOOL_NEW: a spool that is not full or not 1 kg."""
         inv = dict(self._slots()).get(tool)
         sig = spool_signature(inv)
         if sig is None:
             raise ValueError(f"T{tool} has no ready spool")
-        total = float(total_m) if total_m else self.nominal_m(inv)
+        if total_m:
+            total, source = float(total_m), "manual"
+        elif weight_g:
+            total, source = round(float(weight_g) / grams_per_m(inv.get("material")), 1), "manual"
+        else:
+            total, source = self.nominal(inv)
+        # "manual": lengths given by hand are not replaced by later profile edits
         left = 100.0 if percent is None else max(0.0, min(100.0, float(percent)))
-        self.data[str(tool)] = {"sig": sig, "total_m": total, "used_m": round(total * (1 - left / 100.0), 3)}
+        self.data[str(tool)] = {"sig": sig, "total_m": total, "src": source,
+                                "used_m": round(total * (1 - left / 100.0), 3)}
         self.save()
         return self.data[str(tool)]
 
@@ -154,7 +198,8 @@ class SpoolRemaining:
         self.manager.state.set_and_save(STATE_KEY, {k: dict(v) for k, v in self.data.items()})
 
     def status(self):
-        """{tool: {total_m, remaining_m, percent, source}} for the ready spools."""
+        """{tool: {total_m, remaining_m, remaining_g, percent, length_source, source}}."""
+        g_per_m = {str(tool): grams_per_m(inv.get("material")) for tool, inv in self._slots()}
         out = {}
         for key, entry in self.data.items():
             total = float(entry.get("total_m") or 0.0)
@@ -162,5 +207,7 @@ class SpoolRemaining:
                 continue
             left = max(0.0, total - float(entry.get("used_m") or 0.0))
             out[key] = {"total_m": round(total, 1), "remaining_m": round(left, 1),
-                        "percent": round(100.0 * left / total, 1), "source": "klipper"}
+                        "remaining_g": round(left * g_per_m.get(key, DEFAULT_WEIGHT_G / FALLBACK_M)),
+                        "percent": round(100.0 * left / total, 1),
+                        "length_source": entry.get("src", "material"), "source": "klipper"}
         return out

@@ -72,6 +72,7 @@ def clean_entry(key, value):
     pa = _clean_float(value.get("pressure_advance"), 0, 2, "pressure_advance", fid)
     flow = _clean_float(value.get("max_flow"), 0.1, 200, "max_flow", fid)
     length = _clean_float(value.get("nominal_length_m"), 1, 10000, "nominal_length_m", fid)
+    weight = _clean_float(value.get("nominal_weight_g"), 1, 10000, "nominal_weight_g", fid)
     spoolman = value.get("spoolman_id")
     if spoolman in (None, ""):
         spoolman = None
@@ -96,6 +97,7 @@ def clean_entry(key, value):
         "pressure_advance": None if pa is None else round(pa, 6),
         "max_flow": None if flow is None else round(flow, 2),
         "nominal_length_m": None if length is None else round(length, 1),
+        "nominal_weight_g": None if weight is None else round(weight),  # net filament weight
         "rfid_codes": _codes(list(value.get("rfid_codes") or [])
                              + [value.get("rfid_code", "")]),
         "aliases": _codes(value.get("aliases") or [], exclude=fid),

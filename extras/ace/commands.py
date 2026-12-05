@@ -825,7 +825,7 @@ FILAMENT_PARAMS = {
     "MATERIAL": "material", "COLOR": "color", "BRAND": "brand", "NAME": "name",
     "TEMP": "target_temp", "MIN_TEMP": "min_temp", "MAX_TEMP": "max_temp",
     "BED_TEMP": "bed_temp", "PA": "pressure_advance", "MAX_FLOW": "max_flow",
-    "LENGTH": "nominal_length_m", "SPOOLMAN_ID": "spoolman_id",
+    "LENGTH": "nominal_length_m", "WEIGHT": "nominal_weight_g", "SPOOLMAN_ID": "spoolman_id",
 }
 
 
@@ -3345,13 +3345,14 @@ def cmd_ACE_FIRMWARE_UPDATE(gcmd):
 
 
 def cmd_ACE_SPOOL_NEW(gcmd):
-    """A spool put in a slot that is not full or not 1 kg. T= [TOTAL_M=] [REMAINING=<percent>]"""
+    """A spool put in a slot that is not full or not 1 kg. T= [TOTAL_M= | WEIGHT_G=] [REMAINING=<percent>]"""
     manager = ace_get_manager(0)
     tool = gcmd.get_int("T", minval=0)
     total = gcmd.get_float("TOTAL_M", None, above=0.)
+    weight = gcmd.get_float("WEIGHT_G", None, above=0.)
     percent = gcmd.get_float("REMAINING", None, minval=0., maxval=100.)
     try:
-        entry = manager.spool_remaining.set_spool(tool, total, percent)
+        entry = manager.spool_remaining.set_spool(tool, total, percent, weight)
     except ValueError as e:
         raise gcmd.error(f"ACE_SPOOL_NEW: {e}")
     left = entry["total_m"] - entry["used_m"]
@@ -3667,7 +3668,7 @@ ACE_COMMANDS = [
     ("ACE_PRINT_INFO", cmd_ACE_PRINT_INFO,
      "Preview the slot each tool of a file would get (ace.print_info). FILENAME=<gcode> [MAP=0:3]"),
     ("ACE_SPOOL_NEW", cmd_ACE_SPOOL_NEW,
-     "Set the remaining filament of the spool in a slot. T=<tool> [TOTAL_M=<m>] [REMAINING=<percent>]"),
+     "Set the remaining filament of the spool in a slot. T=<tool> [TOTAL_M=<m> | WEIGHT_G=<g>] [REMAINING=<percent>]"),
     ("ACE_CLEAR_TOOL_MAP", cmd_ACE_CLEAR_TOOL_MAP, "Clear the tool map (print tools as sliced)"),
     ("ACE_GET_TOOL_MAP", cmd_ACE_GET_TOOL_MAP, "Show the current tool map"),
 ]

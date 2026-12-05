@@ -56,9 +56,27 @@ class TestSpoolRemaining(unittest.TestCase):
         self.est.sync_slots()
         self.assertNotIn("3", self.est.status())
 
+    def test_fallback_order(self):
+        lib = {"P1": {"material": "PLA", "nominal_length_m": 250.0}, "W1": {"material": "PETG", "nominal_weight_g": 750}}
+        self.est.manager.filament_library.get = lambda fid: lib.get(fid)
+        self.assertEqual(self.est.nominal({"material": "PLA", "filament_length_m": 240}), (240.0, "tag"))
+        self.assertEqual(self.est.nominal({"material": "PLA", "filament_id": "P1"}), (250.0, "profile"))
+        self.assertEqual(self.est.nominal({"material": "PETG", "filament_id": "W1"}), (245.2, "weight"))
+        self.assertEqual(self.est.nominal({"material": "PLA", "spool_weight_g": 500}), (167.5, "weight"))
+        self.assertEqual(self.est.nominal({"material": "ABS"}), (400.0, "material"))
+        self.assertEqual(self.est.status()["0"]["remaining_g"], 1000)
+        # a profile length set later rescales the estimate at the same percentage
+        self.est.data["0"]["used_m"] = 163.5
+        self.ace.inventory[0]["filament_id"] = "W1"
+        self.est.sync_slots()
+        self.assertEqual((self.est.status()["0"]["percent"], self.est.status()["0"]["length_source"]), (50.0, "weight"))
+
     def test_spool_new(self):
         self.assertEqual(self.est.set_spool(1, total_m=100, percent=40)["used_m"], 60.0)
         self.assertEqual(self.est.status()["1"]["remaining_m"], 40.0)
+        self.assertEqual(self.est.set_spool(0, weight_g=250)["total_m"], 81.8)
+        self.est.sync_slots()                               # by hand: kept over the material length
+        self.assertEqual(self.est.status()["0"]["total_m"], 81.8)
         with self.assertRaises(ValueError):
             self.est.set_spool(2)
 
