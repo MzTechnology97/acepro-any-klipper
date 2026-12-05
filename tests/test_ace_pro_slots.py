@@ -9,6 +9,7 @@ import ace_pro_slots as plugin  # noqa: E402
 
 STATUS = {
     "ace": {"ace_instances": 1, "ace_pro_enabled": True, "current_index": 3,
+            "spool_remaining": {"0": {"total_m": 335.0, "remaining_m": 100.5, "percent": 30.0, "source": "klipper"}},
             "external_spool": {"tool": 4, "status": "ready", "material": "PETG", "color": [255, 255, 255]}},
     "ace_instance_0": {"temp": 45, "dryer_status": {"status": "drying"}, "connection_state": "connected", "slots": [
         {"tool": 0, "status": "ready", "material": "PLA", "color": [247, 230, 222], "name": "Bambu PLA Basic",
@@ -28,6 +29,8 @@ class TestAceProSlots(unittest.TestCase):
     def test_units_and_external(self):
         self.assertEqual((len(self.slots), self.slots[0]["color"], self.units[0]["drying"]), (4, "#F7E6DE", True))
         self.assertEqual(plugin.external_slot(STATUS)["tool"], 4)
+        self.assertEqual([b["remaining"] for b in self.slots], [30.0, None, None, None])
+        self.assertEqual(plugin.build_ams(self.units)["ams"][0]["tray"][0]["remain"], 30)
 
     def test_propose_material_then_colour(self):
         fils = [{"type": "petg", "color": "#101010"}, {"type": "PLA", "color": "#0000FF"},

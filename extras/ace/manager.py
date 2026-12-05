@@ -57,6 +57,7 @@ from .moonraker_lane_sync import MoonrakerLaneSyncAdapter
 from .filament_library import (
     FilamentLibrary, LibraryError, apply_profile, detach_profile, hex_to_rgb)
 from .tool_map import ToolMap
+from .spool_remaining import SpoolRemaining
 from . import commands, connection_pause, print_tools
 from .config import read_ace_config
 from .protocol import (
@@ -347,6 +348,9 @@ class AceManager:
         # Per-print G-code tool -> physical slot map (Fluidd spool picker / Orca plugin)
         self.tool_map = ToolMap(self)
 
+        # Remaining filament per spool, estimated by Klipper (main source until OpenACE reads it)
+        self.spool_remaining = SpoolRemaining(self)
+
         # Create runout monitor (passing self for sensor queries)
         self.runout_monitor = RunoutMonitor(
             self.printer,
@@ -568,6 +572,7 @@ class AceManager:
 
         # Library edits made outside Klipper (file manager, upload) reach the slots
         self.reactor.register_timer(self._library_poll, self.reactor.NOW)
+        self.spool_remaining.start(self.reactor)
 
         self.gcode.respond_info(
             f"ACE: Syncing virtual pin to saved state: {self._ace_pro_enabled}"
@@ -3867,6 +3872,7 @@ class AceManager:
                     target = self.endless_spool.prefer_loaded(target, gcmd)
                     # the file's tools of this change: flush matrix and pressure advance
                     self.print_tool_change = (getattr(self, "print_logical_tool", None), tool_idx)
+                    self.spool_remaining.sample()   # charge the outgoing spool before it changes
                     try:
                         commands.cmd_ACE_CHANGE_TOOL(self, gcmd, target)
                         self.print_logical_tool = tool_idx
@@ -3953,6 +3959,7 @@ class AceManager:
                 "print_info": getattr(self, "print_info", None) or {},
                 "print_mapping": getattr(self, "print_mapping", None) or {},
                 "external_spool": self.external_spool(),
+                "spool_remaining": self.spool_remaining.status(),
                 "endless_chain": {
                     str(k): v for k, v in self.endless_spool.get_chains().items()},
                 # SV08 (K2): runout groups of identical spools and their order

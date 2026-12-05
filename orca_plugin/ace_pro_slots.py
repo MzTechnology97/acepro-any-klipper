@@ -5,7 +5,7 @@
 # name = "ACE Pro Slots"
 # description = "Anycubic ACE Pro on Klipper (acepro-any-klipper driver): the ACE slots in a panel beside the 3D view, each filament matched to a spool by material and colour, the choice written into the G-code, filament Sync with each slot's exact preset, and the print dialog's slot choice sent with the print."
 # author = "MzTechnology97"
-# version = "1.1.0"
+# version = "1.2.0"
 # ///
 """ACE Pro Slots - OrcaSlicer 2.5 plugin for the ACE Pro on Klipper.
 
@@ -47,7 +47,7 @@ try:
 except ImportError:  # unit tests
     orca = None
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 AGENT_ID = "ace_pro_slots"
 AGENT_NAME = "ACE Pro Slots"
 PANEL_NAME = "ACE Pro slots panel"
@@ -143,9 +143,11 @@ def ace_units(status):
 
     [{"unit": 0, "connected": bool, "temp": °C or None, "drying": bool,
       "slots": [{"tool", "unit", "local", "ready", "material", "color",
-                 "name", "orca_filament_id", "temp"}]}]
+                 "name", "orca_filament_id", "temp", "remaining"}]}]
+    remaining: percent of filament left (driver's ace.spool_remaining) or None.
     """
     units = []
+    left = (status.get("ace") or {}).get("spool_remaining") or {}
     n = 0
     while ("ace_instance_%d" % n) in status:
         inst = status["ace_instance_%d" % n] or {}
@@ -164,6 +166,8 @@ def ace_units(status):
                 "orca_filament_id": str(slot.get("orca_filament_id") or "").strip(),
                 "temp": slot.get("temp") if isinstance(slot.get("temp"), (int, float)) else None,
             })
+            pct = (left.get(str(slots[-1]["tool"])) or {}).get("percent")
+            slots[-1]["remaining"] = pct if isinstance(pct, (int, float)) else None
         units.append({
             "unit": n,
             "connected": inst.get("connection_state", "connected") == "connected",
@@ -313,6 +317,8 @@ def build_ams(units):
                     "tray_color": (slot["color"].lstrip("#") or "000000") + "FF",
                     "tray_sub_brands": slot["name"] or slot["material"],
                 })
+                if slot.get("remaining") is not None:
+                    tray["remain"] = int(round(slot["remaining"]))
                 if slot["temp"]:
                     tray["nozzle_temp_min"] = tray["nozzle_temp_max"] = str(int(slot["temp"]))
             else:
@@ -425,7 +431,7 @@ class Moonraker:
         """'ace' plus every 'ace_instance_<n>' (and extra objects) in two queries."""
         first = dict(extra or {})
         first["ace"] = ("ace_instances,ace_pro_enabled,external_spool,current_index,"
-                        "endless_spool_enabled,runout_groups,runout_order")
+                        "endless_spool_enabled,runout_groups,runout_order,spool_remaining")
         status = self.query(first)
         count = int((status.get("ace") or {}).get("ace_instances") or 0)
         if count:
@@ -805,7 +811,7 @@ TEXT = {
            "no_host": "Set the Moonraker address (print host) in the printer preset.",
            "no_pipeline": "The choice is not written into the G-code: add \"" + GCODE_MAP_NAME +
                           "\" in Process > Others > Slicing Pipeline Plugin and save the process preset.",
-           "chosen": "chosen", "runout": "Runout",
+           "chosen": "chosen", "runout": "Runout", "left": "left (Klipper estimate)",
            "swap": "Switch to an identical spool when one runs out",
            "no_groups": "No group: a swap needs at least two identical spools (same material and colour).",
            "manual_order": "manual order", "slot_order": "slot order", "auto_order": "Slot order"},
@@ -820,7 +826,7 @@ TEXT = {
            "no_host": "Imposta l'indirizzo di Moonraker (host di stampa) nel preset stampante.",
            "no_pipeline": "La scelta non viene scritta nel G-code: aggiungi \"" + GCODE_MAP_NAME +
                           "\" in Processo > Altro > Slicing Pipeline Plugin e salva il preset di processo.",
-           "chosen": "scelti", "runout": "Runout",
+           "chosen": "scelti", "runout": "Runout", "left": "rimasto (stima Klipper)",
            "swap": "Passa a una bobina uguale quando una finisce",
            "no_groups": "Nessun gruppo: lo scambio richiede almeno due bobine uguali (stesso materiale e colore).",
            "manual_order": "ordine manuale", "slot_order": "ordine degli slot", "auto_order": "Ordine degli slot"},
@@ -889,14 +895,15 @@ PANEL_HTML = r"""
     var h = String(hex || "").replace("#", ""); if (h.length < 6) return false;
     return (0.299 * parseInt(h.substr(0, 2), 16) + 0.587 * parseInt(h.substr(2, 2), 16) + 0.114 * parseInt(h.substr(4, 2), 16)) > 150;
   }
-  function spool(color, empty) {
+  function spool(color, empty, left) {
     if (empty) return '<svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="27" fill="none" stroke="currentColor" stroke-opacity=".45" stroke-width="2" stroke-dasharray="5 4"/><circle cx="32" cy="32" r="8" fill="none" stroke="currentColor" stroke-opacity=".45" stroke-width="2"/></svg>';
     var c = esc(color || "#888888"), rings = "";
     for (var r = 17; r < 27; r += 3) rings += '<circle cx="32" cy="32" r="' + r + '" fill="none" stroke="rgba(0,0,0,.13)" stroke-width="1"/>';
     return '<svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" fill="#2a2a2a" stroke="#5a5a5a" stroke-width="1.5"/>' +
       '<circle cx="32" cy="32" r="27" fill="' + c + '"/>' + rings +
       '<circle cx="32" cy="32" r="12" fill="#3b3b3b" stroke="#6a6a6a" stroke-width="1.5"/>' +
-      '<circle cx="32" cy="32" r="4.5" fill="#1c1c1c"/></svg>';
+      (left == null ? '<circle cx="32" cy="32" r="4.5" fill="#1c1c1c"/>' :
+        '<text x="32" y="35.5" text-anchor="middle" font-size="10" font-weight="700" fill="#fff">' + Math.round(left) + '%</text>') + '</svg>';
   }
   function slotLabel(tool) {
     var b = s.bays[tool]; if (!b) return "?";
@@ -909,8 +916,9 @@ PANEL_HTML = r"""
       return '<span class="tag" style="background:' + esc(f.color) + ';color:' + (light(f.color) ? "#000" : "#fff") + '">T' + (+k + 1) + '</span>';
     }).join("");
     var loaded = b.ready && b.material, cls = "bay" + (loaded ? "" : " empty") + (loaded && sel !== null ? " pickable" : "") + (b.tool === s.current ? " active" : "");
-    return '<div class="' + cls + '" data-tool="' + b.tool + '" title="' + esc(b.name) + (b.tool === s.current ? " · " + esc(s.text.in_use) : "") + '">' +
-      '<div class="tags">' + tags + '</div>' + spool(b.color, !loaded) +
+    return '<div class="' + cls + '" data-tool="' + b.tool + '" title="' + esc(b.name) + (b.tool === s.current ? " · " + esc(s.text.in_use) : "") +
+      (loaded && b.remaining != null ? " · " + Math.round(b.remaining) + "% " + esc(s.text.left) : "") + '">' +
+      '<div class="tags">' + tags + '</div>' + spool(b.color, !loaded, loaded ? b.remaining : null) +
       '<div class="n">' + (b.unit < 0 ? "E" : b.local + 1) + '</div>' +
       '<div class="mat">' + esc(loaded ? b.material : s.text.empty) + '</div>' +
       '<div class="nm">' + esc(loaded ? b.name : "") + '</div></div>';

@@ -3344,6 +3344,20 @@ def cmd_ACE_FIRMWARE_UPDATE(gcmd):
     updater.start()
 
 
+def cmd_ACE_SPOOL_NEW(gcmd):
+    """A spool put in a slot that is not full or not 1 kg. T= [TOTAL_M=] [REMAINING=<percent>]"""
+    manager = ace_get_manager(0)
+    tool = gcmd.get_int("T", minval=0)
+    total = gcmd.get_float("TOTAL_M", None, above=0.)
+    percent = gcmd.get_float("REMAINING", None, minval=0., maxval=100.)
+    try:
+        entry = manager.spool_remaining.set_spool(tool, total, percent)
+    except ValueError as e:
+        raise gcmd.error(f"ACE_SPOOL_NEW: {e}")
+    left = entry["total_m"] - entry["used_m"]
+    gcmd.respond_info(f"ACE: T{tool} spool {left:.1f} of {entry['total_m']:.1f} m")
+
+
 def cmd_ACE_SET_TOOL_MAP(gcmd):
     """Map G-code tools to physical slots for the next/current print. MAP=0:5,1:2 [FILE=]"""
     from .tool_map import parse_map_string
@@ -3652,6 +3666,8 @@ ACE_COMMANDS = [
      "Choose the slot for each tool of the print by material and colour, unless a choice was made"),
     ("ACE_PRINT_INFO", cmd_ACE_PRINT_INFO,
      "Preview the slot each tool of a file would get (ace.print_info). FILENAME=<gcode> [MAP=0:3]"),
+    ("ACE_SPOOL_NEW", cmd_ACE_SPOOL_NEW,
+     "Set the remaining filament of the spool in a slot. T=<tool> [TOTAL_M=<m>] [REMAINING=<percent>]"),
     ("ACE_CLEAR_TOOL_MAP", cmd_ACE_CLEAR_TOOL_MAP, "Clear the tool map (print tools as sliced)"),
     ("ACE_GET_TOOL_MAP", cmd_ACE_GET_TOOL_MAP, "Show the current tool map"),
 ]
