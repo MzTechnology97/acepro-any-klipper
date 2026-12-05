@@ -2916,7 +2916,8 @@ class AceInstance:
     def _maybe_poll_tag_passes(self):
         # SV08: OpenACE R3 tag passes count the revolutions of the printing spool
         remaining = getattr(self.manager, "spool_remaining", None) if self.manager else None
-        if remaining is None or getattr(self, "_tag_passes_unsupported", False) or self.firmware_update_active:
+        info = getattr(self.serial_mgr, "device_info", None) or {}
+        if remaining is None or not info.get("fa_rfid_tag_passes") or self.firmware_update_active:
             return
         slot = remaining.tag_pass_slot(self.instance_num)
         now = self.reactor.monotonic()
@@ -2926,9 +2927,7 @@ class AceInstance:
         tool = self.tool_offset + slot
         def reply(response):
             result = (response or {}).get("result")
-            if (response or {}).get("code") != 0 or not isinstance(result, dict) or "available" not in result:
-                # shortcut: older firmware; checked again only after a Klipper restart
-                self._tag_passes_unsupported = True
+            if (response or {}).get("code") != 0 or not isinstance(result, dict):
                 return
             if result.get("ring") and result.get("slot") == slot:
                 remaining.on_tag_passes(tool, result, self.reactor.monotonic())
