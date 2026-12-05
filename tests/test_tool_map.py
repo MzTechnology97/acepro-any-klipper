@@ -264,13 +264,14 @@ class TestAutoMap(unittest.TestCase):
     def test_print_metadata_flush_and_pressure_advance(self):
         import os
         import tempfile
-        from ace.print_tools import print_metadata, purge_mm
-        tail = ("G1 X1\n; flush_volumes_matrix = 0,240,120,0\n; flush_multiplier = 0.5\n"
+        from ace.print_tools import file_tool_map, print_metadata, purge_mm
+        tail = ("; HEADER_BLOCK_START\n; ACE_TOOL_MAP = 0:3,1:2\nG1 X1\n; flush_volumes_matrix = 0,240,120,0\n; flush_multiplier = 0.5\n"
                 "; enable_pressure_advance = 1,0\n; pressure_advance = 0.035,0.02\n")
         with tempfile.NamedTemporaryFile("w", suffix=".gcode", delete=False) as handle:
             handle.write(tail)
         try:
             meta = print_metadata(handle.name)
+            self.assertEqual(file_tool_map(handle.name), {0: 3, 1: 2})   # the Orca plugin's choice
         finally:
             os.unlink(handle.name)
         self.assertEqual(meta, {"matrix": [[0, 120], [60, 0]], "pressure_advance": {0: 0.035}})

@@ -2305,9 +2305,11 @@ def _print_plan(manager, path, file_name, chosen):
                      "has_slicer_data": bool(filaments)}
 
 
-def _saved_choice(manager, file_name):
+def _saved_choice(manager, file_name, path=None):
+    """The choice made for the file: ACE_SET_TOOL_MAP FILE= (print dialog,
+    Mainsail, Printbuddy), else the Orca plugin's line in the file."""
     if not manager.tool_map.has_selection_for(file_name):
-        return None
+        return print_tools.file_tool_map(path) if path else None
     return {int(k): v for k, v in manager.tool_map.status()["tool_map"].items()}
 
 
@@ -2344,11 +2346,12 @@ def cmd_ACE_AUTO_TOOL_MAP(gcmd):
                           + (f" ({spool.get('material')})" if spool.get("material")
                              else " (not set in the ACE panel: material not checked)"))
         return
-    chosen = _saved_choice(manager, file_name)
+    chosen = _saved_choice(manager, file_name, path)
     mapping, result = _print_plan(manager, path, file_name, chosen)
     manager.print_mapping = result
     sources = [row["source"] for row in result["tools"]]
-    if "auto" in sources or "replaced" in sources:
+    # also a choice read from the file's ACE_TOOL_MAP line, which T<n> only sees once saved
+    if "auto" in sources or "replaced" in sources or not manager.tool_map.has_selection_for(file_name):
         manager.tool_map.set(mapping, file_name)
     for row in result["tools"]:
         if row["source"] == "replaced":
@@ -2382,7 +2385,7 @@ def cmd_ACE_PRINT_INFO(gcmd):
         except ValueError as e:
             raise gcmd.error(f"ACE_PRINT_INFO: {e}")
     else:
-        chosen = _saved_choice(manager, file_name)
+        chosen = _saved_choice(manager, file_name, path)
     _, result = _print_plan(manager, path, file_name, chosen)
     manager.print_info = result
     for row in result["tools"]:

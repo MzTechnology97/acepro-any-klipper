@@ -437,22 +437,15 @@ Also check:
 - **Printer settings → Connection:** host set to your Pi, for example `192.168.1.50:7125` (Moonraker).
 - **Flush/purge:** [`slicer/orca_flush_to_purgelength.py`](slicer/orca_flush_to_purgelength.py) converts Orca's flush volumes into purge lengths.
 
-### 5.3 ACE Spool Mapper plugin
+### 5.3 ACE Pro Slots plugin
 
-The plugin lets you choose the physical spool for each sliced filament inside Orca. Full guide: [`orca_plugin/INSTALL.md`](orca_plugin/INSTALL.md). The newer [`spool_toolhead_mapper.py`](orca_plugin/spool_toolhead_mapper.py) does the same for the ACE Pro and also for WonderMaker toolheads (it detects which printer it is talking to); the screenshot below is from that plugin.
+[`orca_plugin/ace_pro_slots.py`](orca_plugin/ace_pro_slots.py) shows the ACE units and their spools beside the 3D view and lets you pick the spool of each filament. Full guide: [`orca_plugin/INSTALL.md`](orca_plugin/INSTALL.md).
 
-<div align="center">
-<img src="orca_plugin/spool-toolhead-mapper-ace.png" alt="Spools and Toolheads panel in OrcaSlicer with an ACE Pro on a K1 Max" width="80%">
-</div>
+1. OrcaSlicer 2.5 or newer: **File → Plugins → Install local plugin**, pick `ace_pro_slots.py`, allow the network access.
+2. Printer preset: **Printer Agent = ACE Pro Slots**, print host = your Moonraker address.
+3. Process preset (Advanced mode): **Others → Slicing Pipeline Plugin → ACE Pro slot map**, save.
 
-1. In OrcaSlicer 2.5 or newer open **File → Plugins**.
-2. **Browse plugins → Install local plugin** and pick `orca_plugin/ace_spool_mapper.py`.
-3. Click **Yes** when Orca asks whether the plugin may connect to your printer.
-4. Enable the two parts: **ACE Spools** (the panel) and **ACE Spool Map** (the G-code step).
-5. Switch Orca to **Advanced** mode, open **Process → Others → Slicing Pipeline Plugin**, add **ACE Spool Map** and save the process preset. Do this for each process preset you print with.
-6. Restart Orca. The **ACE Spools** panel docks beside the 3D view.
-
-Each project filament shows its best match (**Auto →**: same material, closest colour, every spool used once). Change any row, slice, then use **Upload and Print** as usual. A swatch next to each spool shows its colour.
+The panel opens by itself for that printer. **Propose** matches each filament to a ready spool of the same material, then the closest colour; click a filament, then a spool, to change it. The choice is written into the G-code as `; ACE_TOOL_MAP = 0:2,1:0`; at print start `ACE_AUTO_TOOL_MAP` keeps it unless a slot is empty or holds another material. Purge lengths come from Orca's flush volumes and pressure advance from the filament profile, both read by the driver from the G-code.
 
 ---
 
@@ -940,7 +933,7 @@ acepro-any-klipper/
 ├── examples/                     Not installed: servo_wiper.cfg, saf_hooks_example.cfg
 ├── variants/cfs-chute/           Optional, untested: ACE files for a K1 Max with the CFS purge chute (not installed by installer.sh)
 ├── fluidd/                       Fluidd 1.37.7 build + patch (ACE panel, spool picker)
-├── orca_plugin/                  OrcaSlicer 2.5 "ACE Spool Mapper"
+├── orca_plugin/                  OrcaSlicer 2.5 plugin "ACE Pro Slots"
 ├── KlipperScreen/acepro.py       KlipperScreen panel
 ├── slicer/                       Orca helper scripts
 ├── tools/ace_console.py          Serial console for debugging

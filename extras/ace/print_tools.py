@@ -17,12 +17,16 @@ from .config import (
     normalize_ace_slot_state,
 )
 from .filament_library import hex_to_rgb, rgb_to_hex
+from .tool_map import parse_map_string
 
 # Orca writes its summary about 30 KB before the end, its config after it.
 SUMMARY_BYTES = 128 * 1024
 # Bounds the time between two reactor turns while scanning a file without
 # a summary (a few ms per chunk on a Pi-class host).
 CHUNK_BYTES = 64 * 1024
+# the Orca plugin's slot choice, written near the top of the file (like K2-OpenHost's K2OH_TOOL_MAP)
+HEAD_BYTES = 16 * 1024
+FILE_TOOL_MAP = re.compile(r'^;\s*ACE_TOOL_MAP\s*=\s*([0-9:,\s]*?)\s*$', re.M)
 FILAMENT_USED = re.compile(r'^;\s*filament used \[mm\]\s*=\s*(.+?)\s*$', re.M)
 FILAMENT_TYPE = re.compile(r'^;\s*filament_type\s*=\s*(.+?)\s*$', re.M)
 FILAMENT_COLOUR = re.compile(r'^;\s*filament_colour\s*=\s*(.+?)\s*$', re.M)
@@ -296,3 +300,17 @@ def purge_mm(matrix, source, target, diameter=1.75):
             or source == target or source >= len(matrix) or target >= len(matrix[source])):
         return None
     return matrix[source][target] / (math.pi * (diameter / 2.) ** 2)
+
+
+def file_tool_map(path):
+    """{tool: slot} the Orca plugin wrote at the top of the file
+    ("; ACE_TOOL_MAP = 0:4,1:2"), or None."""
+    with open(path, 'rb') as handle:
+        head = handle.read(HEAD_BYTES).decode('utf-8', 'replace')
+    found = FILE_TOOL_MAP.search(head)
+    if not found:
+        return None
+    try:
+        return parse_map_string(found.group(1)) or None
+    except ValueError:
+        return None
