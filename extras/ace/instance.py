@@ -2906,7 +2906,8 @@ class AceInstance:
     def _maybe_poll_telemetry(self):
         # SV08: OpenACE Jobs2r7 get_telemetry (dryer NTCs at 0.1 C, heater mode/duty, loop gap)
         info = getattr(self.serial_mgr, "device_info", None) or {}
-        if info.get("fa_telemetry") not in (1, "1", True) or self.firmware_update_active:
+        level = info.get("fa_telemetry")   # 1 = r7, 2 = r8 (mcu_temp opt-in)
+        if not isinstance(level, int) or level < 1 or self.firmware_update_active:
             return
         now = self.reactor.monotonic()
         if now < getattr(self, "_telemetry_next_poll", 0):
