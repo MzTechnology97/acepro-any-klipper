@@ -77,6 +77,30 @@ class TestSpoolRemaining(unittest.TestCase):
         self.assertEqual(sr.percent_from_circumference(400.0, "bambu"), 44.5)
         self.assertEqual(sr.percent_from_circumference(540.4, "ACME"), 100.0)
 
+    def test_rotation_calibration(self):
+        """Tag passes every 400 mm of extrusion on a Bambu spool -> 44.5 % left."""
+        self.est.manager.filament_library.get = lambda fid: {"material": "PETG", "brand": "Bambu Lab"}
+        self.ace.inventory[0]["filament_id"] = "B1"
+        self.patches.append(patch.object(sr, "get_instance_from_tool", lambda t: 0))
+        self.patches.append(patch.object(sr, "get_local_slot", lambda t, i: t))
+        for p in self.patches[-2:]:
+            p.start()
+        self.stats["state"] = "printing"
+        self.assertEqual(self.est.tag_pass_slot(0), 0)
+        rate, centres, pct = 10.0, [10.0, 50.0, 90.0, 130.0], None   # mm/s, a pass every 40 s
+        for now in range(1, 141):
+            self.stats["filament_used"] = rate * now
+            passes = [["b1a2b3c4", int((now - c + 0.5) * 1000), int((now - c - 0.5) * 1000), 4, 0]
+                      for c in centres if now >= c + 1.5]
+            passes.append(["99887766", 120000, 200, 255, 4])          # paired slot's tag, always open
+            pct = self.est.on_tag_passes(0, {"available": True, "ring": True, "slot": 0, "passes": passes}, float(now))
+            if pct is not None:
+                break
+        self.assertEqual(pct, 44.5)
+        self.assertEqual(self.est.status()["0"]["calibrated"], "rotation")
+        self.assertAlmostEqual(self.est.status()["0"]["percent"], 44.5, delta=0.1)
+        self.assertIsNone(self.est.tag_pass_slot(0))                    # calibrated once
+
     def test_spool_new(self):
         self.assertEqual(self.est.set_spool(1, total_m=100, percent=40)["used_m"], 60.0)
         self.assertEqual(self.est.status()["1"]["remaining_m"], 40.0)

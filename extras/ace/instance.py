@@ -2911,6 +2911,28 @@ class AceInstance:
         return eventtime + self.RFID_LEASE_PERIOD_S
 
     TELEMETRY_PERIOD_S = 2.
+    TAG_PASS_PERIOD_S = 1.
+
+    def _maybe_poll_tag_passes(self):
+        # SV08: OpenACE R3 tag passes count the revolutions of the printing spool
+        remaining = getattr(self.manager, "spool_remaining", None) if self.manager else None
+        if remaining is None or getattr(self, "_tag_passes_unsupported", False) or self.firmware_update_active:
+            return
+        slot = remaining.tag_pass_slot(self.instance_num)
+        now = self.reactor.monotonic()
+        if slot is None or now < getattr(self, "_tag_pass_next_poll", 0):
+            return
+        self._tag_pass_next_poll = now + self.TAG_PASS_PERIOD_S
+        tool = self.tool_offset + slot
+        def reply(response):
+            result = (response or {}).get("result")
+            if (response or {}).get("code") != 0 or not isinstance(result, dict) or "available" not in result:
+                # shortcut: older firmware; checked again only after a Klipper restart
+                self._tag_passes_unsupported = True
+                return
+            if result.get("ring") and result.get("slot") == slot:
+                remaining.on_tag_passes(tool, result, self.reactor.monotonic())
+        self.send_request(self.protocol.build_debug_request("scan_rfid", {"tag_passes": 1}), reply)
 
     def _maybe_poll_telemetry(self):
         # SV08: OpenACE Jobs2r7 get_telemetry (dryer NTCs at 0.1 C, heater mode/duty, loop gap)
@@ -2988,6 +3010,7 @@ class AceInstance:
             self._maybe_live_diagnostics()
             self._maybe_poll_rfid_jobs()
             self._maybe_poll_telemetry()
+            self._maybe_poll_tag_passes()
 
             # Restore pending feed assist after first successful heartbeat
             self._maybe_restore_pending_feed_assist()

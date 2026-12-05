@@ -21,7 +21,7 @@ slot starts again from full. Key it by UID once OpenACE reports one.
 """
 import logging
 
-from .config import ACE_INSTANCES, get_tool_offset
+from .config import ACE_INSTANCES, get_instance_from_tool, get_local_slot, get_tool_offset
 
 STATE_KEY = "ace_spool_remaining"
 SAMPLE_S = 5.0
@@ -45,6 +45,9 @@ DEFAULT_WEIGHT_G = 1000.0
 # calibrate them like K2-OpenHost (full spool measured, core by caliper).
 SPOOL_GEOMETRY_MM = {"bambu": (284.7, 508.3), "creality": (301.6, 540.4)}
 DEFAULT_GEOMETRY = "creality"
+ROTATION_REVOLUTIONS = 3      # revolutions measured before the estimate is calibrated
+ROTATION_SPREAD = 0.03        # they must agree within 3 % of their median
+PASS_OPEN = 4                 # OpenACE R3 tag_passes flag: the pass is still open
 
 
 def vendor_name(value):
@@ -104,6 +107,7 @@ class SpoolRemaining:
         self.data = {str(k): dict(v) for k, v in saved.items() if isinstance(v, dict)}
         self._last_used_mm = None
         self._unsaved_m = 0.0
+        self._rotation = None     # {"tool", "used": [(t, mm)], "passes": {uid: [centre t]}, "revs": [mm]}
 
     def start(self, reactor):
         reactor.register_timer(self._tick, reactor.NOW)
@@ -215,6 +219,86 @@ class SpoolRemaining:
         self.save()
         return self.data[str(tool)]
 
+    # -- revolutions from RFID tag passes (OpenACE R3) ----------------------
+    def tag_pass_slot(self, inst_num):
+        """Local slot whose tag passes this ACE should poll now, or None:
+        a print feeding a spool not calibrated yet and not set by hand."""
+        if self._print_stats().get("state") != "printing":
+            return None
+        tool = self.manager.state.get("ace_current_index", -1)
+        entry = self.data.get(str(tool))
+        if (entry is None or entry.get("src") == "manual" or entry.get("calibrated")
+                or get_instance_from_tool(tool) != inst_num):
+            return None
+        return get_local_slot(tool, inst_num)
+
+    def _used_at(self, t):
+        """Extruded mm at time t, interpolated from the samples."""
+        samples = self._rotation["used"]
+        for (t0, u0), (t1, u1) in zip(samples, samples[1:]):
+            if t0 <= t <= t1:
+                return u0 + (u1 - u0) * (t - t0) / (t1 - t0) if t1 > t0 else u1
+        return None
+
+    def on_tag_passes(self, tool, result, now):
+        """One scan_rfid {"tag_passes":1} reply received at host time `now`.
+
+        A closed pass of the same UID one revolution after another means the
+        filament extruded between their centres is the winding's circumference.
+        A tag that stays in the field (the paired slot's) is one open pass and
+        never counts. When ROTATION_REVOLUTIONS agree, the estimate takes the
+        remaining from the vendor's spool geometry."""
+        stats = self._print_stats()
+        used = stats.get("filament_used")
+        rot = self._rotation
+        if rot is None or rot["tool"] != tool:
+            rot = self._rotation = {"tool": tool, "used": [], "passes": {}, "revs": []}
+        if not isinstance(used, (int, float)):
+            return None
+        rot["used"].append((now, float(used)))
+        del rot["used"][:-600]                     # ~10 min at one reply per second
+        for uid, first_ago, last_ago, _count, flags in result.get("passes") or []:
+            if flags & PASS_OPEN:
+                continue
+            centre = round(now - (first_ago + last_ago) / 2000.0, 1)
+            seen = rot["passes"].setdefault(uid, [])
+            if any(abs(centre - c) < 0.5 for c in seen):
+                continue                           # the same pass in a later reply
+            seen.append(centre)
+            seen.sort()
+            i = seen.index(centre)
+            if i == 0:
+                continue
+            a, b = self._used_at(seen[i - 1]), self._used_at(centre)
+            if a is not None and b is not None:
+                rot["revs"].append(b - a)
+        return self._calibrate_from_rotation(tool)
+
+    def _calibrate_from_rotation(self, tool):
+        entry = self.data.get(str(tool))
+        inv = dict(self._slots()).get(tool) or {}
+        fid = inv.get("filament_id")
+        profile = (self.manager.filament_library.get(fid) if fid else None) or {}
+        vendor = profile.get("brand") or inv.get("brand")
+        core, full = SPOOL_GEOMETRY_MM.get(vendor_name(vendor), SPOOL_GEOMETRY_MM[DEFAULT_GEOMETRY])
+        # missed or doubled passes give a length outside the spool: dropped
+        revs = [c for c in self._rotation["revs"] if 0.9 * core <= c <= 1.05 * full]
+        if entry is None or len(revs) < ROTATION_REVOLUTIONS:
+            return None
+        last = sorted(revs[-ROTATION_REVOLUTIONS:])
+        median = last[len(last) // 2]
+        if last[-1] - last[0] > ROTATION_SPREAD * median:
+            return None
+        pct = percent_from_circumference(median, vendor)
+        total = float(entry["total_m"])
+        entry["used_m"] = round(total * (1 - pct / 100.0), 3)
+        entry["calibrated"] = "rotation"
+        entry["circumference_mm"] = round(median, 1)
+        self.save()
+        logging.info("ACE: T%s spool calibrated from %d revolutions: %.1f mm -> %.1f %%",
+                     tool, len(last), median, pct)
+        return pct
+
     def save(self):
         self._unsaved_m = 0.0
         self.manager.state.set_and_save(STATE_KEY, {k: dict(v) for k, v in self.data.items()})
@@ -231,5 +315,6 @@ class SpoolRemaining:
             out[key] = {"total_m": round(total, 1), "remaining_m": round(left, 1),
                         "remaining_g": round(left * g_per_m.get(key, DEFAULT_WEIGHT_G / FALLBACK_M)),
                         "percent": round(100.0 * left / total, 1),
-                        "length_source": entry.get("src", "material"), "source": "klipper"}
+                        "length_source": entry.get("src", "material"), "source": "klipper",
+                        "calibrated": entry.get("calibrated", "")}
         return out
