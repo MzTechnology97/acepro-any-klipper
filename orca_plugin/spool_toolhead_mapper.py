@@ -5,7 +5,7 @@
 # name = "Spool and Toolhead Mapper"
 # description = "One plugin for two printers: ACE Pro (acepro-any-klipper) and WonderMaker ZR Ultra-S toolheads. It asks the printer which one it is, shows the spools or toolheads in a panel, and writes the choice into the G-code (ACE_SET_TOOL_MAP or WM_SET_TOOL_MAP)."
 # author = "ducati1198"
-# version = "0.8.0"
+# version = "0.8.1"
 # ///
 """Spool and Toolhead Mapper for OrcaSlicer 2.5.
 
@@ -495,7 +495,7 @@ def describe(mapping, filaments, spools, kind="ace"):
 # Sync selects that exact preset instead of "Generic <material>".
 # --------------------------------------------------------------------------------------
 
-PLUGIN_VERSION = "0.8.0"
+PLUGIN_VERSION = "0.8.1"
 AGENT_ID = "acepro_spools"
 AGENT_NAME = "ACE Pro Spools"
 AGENT_DEFAULTS = {"poll_interval_s": 2.0, "model_id": "", "use_slot_map": True}
@@ -1011,6 +1011,29 @@ def saved_host(printer_id, path=None):
     return str((hosts or {}).get(clean_printer_id(printer_id), "")) if isinstance(hosts, dict) else ""
 
 
+def remembered_kind(printer_id, path=None):
+    """'ace' or 'wm' when the panel once read that printer preset's printer ('' otherwise)."""
+    saved = STATE.get("saved")
+    if saved is None:
+        saved = STATE["saved"] = load_saved(path)
+    kinds = saved.get("_kinds")
+    return str((kinds or {}).get(clean_printer_id(printer_id), "")) if isinstance(kinds, dict) else ""
+
+
+def remember_kind(printer_id, kind, path=None):
+    if remembered_kind(printer_id, path) == kind:
+        return
+    saved = STATE["saved"]
+    kinds = saved.get("_kinds") if isinstance(saved.get("_kinds"), dict) else {}
+    kinds[clean_printer_id(printer_id)] = kind
+    saved["_kinds"] = kinds
+    try:
+        with open(path or SAVE_FILE, "w", encoding="utf-8") as f:
+            json.dump(saved, f)
+    except OSError:
+        pass
+
+
 def save_host(printer_id, value, path=None):
     """Remember the address for this printer preset. An empty value forgets it."""
     saved = STATE.get("saved")
@@ -1279,6 +1302,9 @@ PANEL_HTML = r"""
 """
 
 
+PANEL_EVENTS = ("PresetSelected", "PresetSaved", "ProjectOpened", "NewProject")
+
+
 class SpoolsPanel(orca.script.ScriptPluginCapabilityBase):
     panel = None
     error = ""
@@ -1293,9 +1319,34 @@ class SpoolsPanel(orca.script.ScriptPluginCapabilityBase):
     # the main window is on screen before docking it.
     def on_load(self):
         try:
-            if _config(self).get("open_on_start", True):
+            self._last_printer = self._printer_id()
+            if _config(self).get("open_on_start", True) and self._is_mapper_printer():
                 self._open()
         except Exception:  # noqa: BLE001 - never block the plugin from loading
+            pass
+
+    def _is_mapper_printer(self):
+        """The printer preset uses the ACE agent, or the panel once found an ACE / WonderMaker behind it."""
+        return (clean_printer_id(_bundle_value("printer_agent")) == AGENT_ID
+                or remembered_kind(self._printer_id()) in KINDS)
+
+    # Like K2-OpenHost's CFS panel: hidden for other printers, back (or opened) when one of ours is selected.
+    def on_lifecycle_event(self, event, ctx):
+        name = getattr(event, "name", str(event)).split(".")[-1]
+        if name not in PANEL_EVENTS or threading.current_thread() is not threading.main_thread():
+            return
+        try:
+            printer = self._printer_id()
+            changed, self._last_printer = printer != getattr(self, "_last_printer", None), printer
+            is_open = self.panel is not None and self.panel.is_open()
+            if not self._is_mapper_printer():
+                if is_open:
+                    self.panel.hide()
+            elif is_open:
+                self.panel.show()
+            elif changed and _config(self).get("open_on_start", True):
+                self._open()    # only on a printer switch: a panel closed by hand stays closed
+        except Exception:  # noqa: BLE001 - a lifecycle hook must never break Orca
             pass
 
     def execute(self):
@@ -1338,6 +1389,7 @@ class SpoolsPanel(orca.script.ScriptPluginCapabilityBase):
             spools, kind = fetch_spools(base, _bundle_value("printhost_apikey") or "",
                                         float(cfg.get("timeout_s", DEFAULT_TIMEOUT_S)), cfg.get("printer_kind", "auto"))
             STATE.update(spools=spools, spools_base=base, spools_time=time.time(), kind=kind)
+            remember_kind(self._printer_id(), kind)
             log_line(f"read {base} printer={self._printer_id()!r} kind={kind}: " +
                      "; ".join(f"T{x['tool']} {x['status']} {x['material'] or '-'} {x['colour']}" for x in spools))
             if (base, kind) != (old_base, old_kind):    # another printer: its picks, not the last one's
