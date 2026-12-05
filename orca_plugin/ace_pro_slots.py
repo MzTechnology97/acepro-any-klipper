@@ -5,7 +5,7 @@
 # name = "ACE Pro Slots"
 # description = "Anycubic ACE Pro on Klipper (acepro-any-klipper driver): the ACE slots in a panel beside the 3D view, each filament matched to a spool by material and colour, the choice written into the G-code, filament Sync with each slot's exact preset, and the print dialog's slot choice sent with the print."
 # author = "MzTechnology97"
-# version = "1.0.0"
+# version = "1.1.0"
 # ///
 """ACE Pro Slots - OrcaSlicer 2.5 plugin for the ACE Pro on Klipper.
 
@@ -20,6 +20,8 @@ Three capabilities, all talking to Moonraker (the printer preset's print host):
   units and their spools: click a filament, then the spool it prints from.
   "Propose" matches every filament by material, then the closest colour. It
   opens by itself for printers using this agent, and hides for the others.
+  Its "Runout" section switches the swap to an identical spool on or off
+  and sets the order identical spools are used in (like K2-OpenHost).
 * "ACE Pro slot map" (slicing pipeline). Writes the panel's choice near the
   top of the exported G-code as "; ACE_TOOL_MAP = 0:3,1:2" (file tool : ACE
   tool). Add it once in Process > Others > Slicing Pipeline Plugin (advanced
@@ -45,7 +47,7 @@ try:
 except ImportError:  # unit tests
     orca = None
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 AGENT_ID = "ace_pro_slots"
 AGENT_NAME = "ACE Pro Slots"
 PANEL_NAME = "ACE Pro slots panel"
@@ -348,6 +350,20 @@ def status_message(status, ams=None, sequence=0):
     return {"print": msg, "t_utc": int(time.time() * 1000)}
 
 
+def merged_runout_order(current, group, manual=True):
+    """The driver's single runout order after reordering one group of
+    identical spools. The driver uses a manual order only for a group whose
+    spools are all in it, so the group is taken out and, for a manual order,
+    appended in its new sequence; without manual it goes back to slot order."""
+    group = [int(t) for t in group]
+    rest = [int(t) for t in current or [] if int(t) not in group]
+    return rest + group if manual else rest
+
+
+def runout_order_script(order):
+    return "ACE_SET_RUNOUT_ORDER ORDER=" + (",".join(str(t) for t in order) if order else "AUTO")
+
+
 def safe_filename(name):
     base = os.path.basename(str(name or "").replace("\\", "/")) or "print.gcode"
     base = "".join(c if c.isalnum() or c in " ._-()+@" else "_" for c in base).strip()
@@ -408,7 +424,8 @@ class Moonraker:
     def ace_status(self, extra=None):
         """'ace' plus every 'ace_instance_<n>' (and extra objects) in two queries."""
         first = dict(extra or {})
-        first["ace"] = "ace_instances,ace_pro_enabled,external_spool,current_index"
+        first["ace"] = ("ace_instances,ace_pro_enabled,external_spool,current_index,"
+                        "endless_spool_enabled,runout_groups,runout_order")
         status = self.query(first)
         count = int((status.get("ace") or {}).get("ace_instances") or 0)
         if count:
@@ -788,7 +805,10 @@ TEXT = {
            "no_host": "Set the Moonraker address (print host) in the printer preset.",
            "no_pipeline": "The choice is not written into the G-code: add \"" + GCODE_MAP_NAME +
                           "\" in Process > Others > Slicing Pipeline Plugin and save the process preset.",
-           "chosen": "chosen"},
+           "chosen": "chosen", "runout": "Runout",
+           "swap": "Switch to an identical spool when one runs out",
+           "no_groups": "No group: a swap needs at least two identical spools (same material and colour).",
+           "manual_order": "manual order", "slot_order": "slot order", "auto_order": "Slot order"},
     "it": {"title": "Slot ACE Pro", "refresh": "Aggiorna", "propose": "Proponi",
            "pick": "Clicca un filamento, poi la bobina da cui deve stampare.",
            "auto": "sceglie la stampante", "empty": "vuoto", "unit": "ACE", "external": "Bobina esterna",
@@ -800,7 +820,10 @@ TEXT = {
            "no_host": "Imposta l'indirizzo di Moonraker (host di stampa) nel preset stampante.",
            "no_pipeline": "La scelta non viene scritta nel G-code: aggiungi \"" + GCODE_MAP_NAME +
                           "\" in Processo > Altro > Slicing Pipeline Plugin e salva il preset di processo.",
-           "chosen": "scelti"},
+           "chosen": "scelti", "runout": "Runout",
+           "swap": "Passa a una bobina uguale quando una finisce",
+           "no_groups": "Nessun gruppo: lo scambio richiede almeno due bobine uguali (stesso materiale e colore).",
+           "manual_order": "ordine manuale", "slot_order": "ordine degli slot", "auto_order": "Ordine degli slot"},
 }
 
 PANEL_HTML = r"""
@@ -840,6 +863,15 @@ PANEL_HTML = r"""
   .chk { font-size: 11px; display: block; }
   .chk.material, .chk.not_ready { color: #e05050; }
   .chk.color { color: #d09000; }
+  h4 { margin: 14px 0 6px; font-size: 13px; }
+  .swap { display: flex; gap: 6px; align-items: center; margin-bottom: 8px; }
+  .grp { border: 1px solid var(--orca-border); border-radius: 10px; padding: 6px 8px; margin-bottom: 8px; }
+  .ghead { display: flex; align-items: center; gap: 6px; font-weight: 600; margin-bottom: 4px; }
+  .ghead small { font-weight: 400; color: var(--orca-muted); }
+  .ro { display: flex; align-items: center; gap: 6px; margin: 3px 0; }
+  .ro b { width: 16px; text-align: right; }
+  .ro span.l { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ro button, .grp .auto { padding: 0 6px; }
   .clr { border: 0; background: none; color: var(--orca-muted); cursor: pointer; padding: 0 4px; }
 </style>
 <header><h3 id="title"></h3><button id="propose"></button><button id="refresh"></button></header>
@@ -848,6 +880,7 @@ PANEL_HTML = r"""
 <p class="muted" id="pick"></p>
 <div id="fils"></div>
 <p class="muted" id="status"></p>
+<div id="runout"></div>
 <script>
 (function () {
   var s = null, sel = null;
@@ -924,6 +957,41 @@ PANEL_HTML = r"""
     });
     var done = s.filaments.filter(function (f, i) { return s.map[i] != null; }).length;
     document.getElementById("status").textContent = s.error || (s.printer + " · " + done + "/" + s.filaments.length + " " + t.chosen);
+    renderRunout();
+  }
+  function renderRunout() {
+    var t = s.text, r = s.runout, box = document.getElementById("runout");
+    if (!r) { box.innerHTML = ""; return; }
+    var html = '<h4>' + esc(t.runout) + '</h4><label class="swap"><input type="checkbox" id="swap"' +
+      (r.swap ? " checked" : "") + '> ' + esc(t.swap) + '</label>';
+    if (!r.groups.length) html += '<p class="muted">' + esc(t.no_groups) + '</p>';
+    html += r.groups.map(function (g, gi) {
+      return '<div class="grp"><div class="ghead"><span class="sw" style="background:' + esc(g.color) + '"></span>' +
+        esc(g.material) + ' <small>' + esc(t[g.strategy] || g.strategy) + '</small></div>' +
+        g.slots.map(function (tool, i) {
+          var b = s.bays[tool] || {};
+          return '<div class="ro"><b>' + (i + 1) + '.</b><span class="sw" style="background:' + esc(b.color) + '"></span>' +
+            '<span class="l">' + esc(slotLabel(tool)) + ' ' + esc(b.name || "") + '</span>' +
+            '<button data-g="' + gi + '" data-i="' + i + '" data-d="-1"' + (i === 0 ? " disabled" : "") + '>&#9650;</button>' +
+            '<button data-g="' + gi + '" data-i="' + i + '" data-d="1"' + (i === g.slots.length - 1 ? " disabled" : "") + '>&#9660;</button></div>';
+        }).join("") + (g.strategy === "manual_order" ? '<button class="auto" data-auto="' + gi + '">' + esc(t.auto_order) + '</button>' : "") + '</div>';
+    }).join("");
+    box.innerHTML = html;
+    document.getElementById("swap").addEventListener("change", function (ev) {
+      orca.postMessage({ command: "runout_swap", enable: ev.target.checked });
+    });
+    Array.prototype.forEach.call(box.querySelectorAll("button[data-d]"), function (el) {
+      el.addEventListener("click", function () {
+        var g = r.groups[+el.getAttribute("data-g")], i = +el.getAttribute("data-i"), j = i + (+el.getAttribute("data-d"));
+        var order = g.slots.slice(), x = order[i]; order[i] = order[j]; order[j] = x;
+        orca.postMessage({ command: "runout_order", slots: order, manual: true });
+      });
+    });
+    Array.prototype.forEach.call(box.querySelectorAll("button[data-auto]"), function (el) {
+      el.addEventListener("click", function () {
+        orca.postMessage({ command: "runout_order", slots: r.groups[+el.getAttribute("data-auto")].slots, manual: false });
+      });
+    });
   }
   function send() { orca.postMessage({ command: "set", map: s.map }); }
   orca.onMessage(function (msg) {
@@ -957,6 +1025,7 @@ class AceProPanel(_ScriptBase):
     panel closed by hand stays closed until the next slice or printer switch."""
 
     panel = None
+    _runout_order = ()
     _printer = None
     _closed_by_user = False
 
@@ -1072,6 +1141,11 @@ class AceProPanel(_ScriptBase):
                 else:
                     mapping = {t: s for t, s in choice["map"].items() if s in ready}
                 store_choice(printer.name, names, mapping)
+                self._runout_order = list(ace.get("runout_order") or [])
+                msg["runout"] = {"swap": bool(ace.get("endless_spool_enabled")),
+                                 "groups": [{"material": g.get("material", ""), "color": hex_color(g.get("color")),
+                                             "slots": list(g.get("slots") or []), "strategy": g.get("strategy", "")}
+                                            for g in ace.get("runout_groups") or []]}
                 msg.update(units=units, external=external, ace_on=ace_on,
                            current=ace.get("current_index", -1),
                            map={str(t): s for t, s in mapping.items()},
@@ -1086,6 +1160,21 @@ class AceProPanel(_ScriptBase):
         command = (message or {}).get("command")
         if command in ("refresh", "propose"):
             self._post_state(propose=command == "propose")
+        elif command in ("runout_swap", "runout_order"):
+            try:
+                printer, _ = self._project()
+                client = client_for(printer)
+                if client is not None and is_our_printer(printer):
+                    if command == "runout_swap":
+                        script = "ACE_ENABLE_ENDLESS_SPOOL" if message.get("enable") else "ACE_DISABLE_ENDLESS_SPOOL"
+                    else:
+                        script = runout_order_script(merged_runout_order(
+                            self._runout_order, message.get("slots") or [], bool(message.get("manual"))))
+                    log("runout: %s", script)
+                    client.gcode(script, timeout=10.0)
+            except Exception as exc:
+                log("panel: %s", exc)
+            self._post_state()
         elif command == "set":
             try:
                 printer, filaments = self._project()

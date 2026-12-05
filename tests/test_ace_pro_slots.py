@@ -61,6 +61,13 @@ class TestAceProSlots(unittest.TestCase):
         self.assertEqual((tray["tray_info_idx"], tray["tray_color"], ams["tray_exist_bits"]), ("OFoiVqVM", "F7E6DEFF", "7"))
         self.assertEqual(plugin.parse_host("http://10.10.1.22:7125/"), ("10.10.1.22", "7125", False))
 
+    def test_runout_order(self):
+        # the group [0, 2] reordered by hand keeps the other group's order in front
+        self.assertEqual(plugin.merged_runout_order([3, 1, 0, 2], [2, 0]), [3, 1, 2, 0])
+        self.assertEqual(plugin.merged_runout_order([3, 1, 0, 2], [0, 2], manual=False), [3, 1])
+        self.assertEqual(plugin.runout_order_script([]), "ACE_SET_RUNOUT_ORDER ORDER=AUTO")
+        self.assertEqual(plugin.runout_order_script([3, 1]), "ACE_SET_RUNOUT_ORDER ORDER=3,1")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -5,7 +5,7 @@
 | Capability | Type | What it does |
 |---|---|---|
 | **ACE Pro Slots** | Printer agent | Publishes every ACE slot with its OrcaSlicer filament id (filament Sync picks the slot's own preset). With *Use printer agents* on, the print dialog's slot choice is sent as `ACE_SET_TOOL_MAP` before the print starts. |
-| **ACE Pro slots panel** | Script | Panel beside the 3D view: ACE units, spools, dryer state, the external spool when the ACE is off. Click a filament, then a spool. **Propose** = same material, closest colour. Opens by itself for printers using the agent, hides for the others. |
+| **ACE Pro slots panel** | Script | Panel beside the 3D view: ACE units, spools, dryer state, the external spool when the ACE is off. Click a filament, then a spool. **Propose** = same material, closest colour. Opens by itself for printers using the agent, hides for the others. **Runout**: switch the swap to an identical spool on or off (`ACE_ENABLE_ENDLESS_SPOOL` / `ACE_DISABLE_ENDLESS_SPOOL`) and set the order identical spools are used in (`ACE_SET_RUNOUT_ORDER`). |
 | **ACE Pro slot map** | Slicing pipeline | Writes the choice after the first G-code line: `; ACE_TOOL_MAP = 0:2,1:0` (file tool : ACE tool), only when every used tool has a spool. |
 
 ## Install
