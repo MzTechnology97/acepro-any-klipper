@@ -37,6 +37,28 @@ SPOOL_LENGTH_M = {
 FALLBACK_M = 330.0
 DEFAULT_WEIGHT_G = 1000.0
 
+# Spool geometry by vendor, from K2-OpenHost (box_spool_profiles.cfg and the
+# CFS stock firmware): (core, full) circumference of the winding in mm.
+# Bambu core is the effective value calibrated from consumption to runout
+# (the bare 83 mm cardboard, C260.8, overestimated used spools).
+# shortcut: Anycubic spools are not measured yet and use the Creality values;
+# calibrate them like K2-OpenHost (full spool measured, core by caliper).
+SPOOL_GEOMETRY_MM = {"bambu": (284.7, 508.3), "creality": (301.6, 540.4)}
+DEFAULT_GEOMETRY = "creality"
+
+
+def vendor_name(value):
+    value = str(value or "").strip().lower()
+    return {"bambulab": "bambu", "bambu lab": "bambu"}.get(value, value)
+
+
+def percent_from_circumference(circumference, vendor=None):
+    """Filament left (%) from the circumference of the outer winding, as the
+    K2 CFS does: ring area between core and winding over that of a full spool."""
+    core, full = SPOOL_GEOMETRY_MM.get(vendor_name(vendor), SPOOL_GEOMETRY_MM[DEFAULT_GEOMETRY])
+    pct = 100.0 * (circumference ** 2 - core ** 2) / (full ** 2 - core ** 2)
+    return max(0.0, min(100.0, round(pct, 1)))
+
 
 def material_length_m(material):
     """Length of a 1 kg spool of a material, by exact name then family (PLA-SILK -> PLA)."""

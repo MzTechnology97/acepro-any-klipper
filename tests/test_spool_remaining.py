@@ -71,6 +71,12 @@ class TestSpoolRemaining(unittest.TestCase):
         self.est.sync_slots()
         self.assertEqual((self.est.status()["0"]["percent"], self.est.status()["0"]["length_source"]), (50.0, "weight"))
 
+    def test_circumference(self):
+        self.assertEqual(sr.percent_from_circumference(508.3, "Bambu Lab"), 100.0)
+        self.assertEqual(sr.percent_from_circumference(284.7, "bambulab"), 0.0)
+        self.assertEqual(sr.percent_from_circumference(400.0, "bambu"), 44.5)
+        self.assertEqual(sr.percent_from_circumference(540.4, "ACME"), 100.0)
+
     def test_spool_new(self):
         self.assertEqual(self.est.set_spool(1, total_m=100, percent=40)["used_m"], 60.0)
         self.assertEqual(self.est.status()["1"]["remaining_m"], 40.0)
