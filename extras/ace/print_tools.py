@@ -216,3 +216,35 @@ def plan(used, filaments, slots, chosen=None):
                                   and color_distance(sliced["color"], held[2]) > COLOR_WARN_DISTANCE),
         })
     return mapping, rows, problems
+
+
+def external_plan(used, filaments, spool):
+    """ACE off: every tool prints from the external spool (K2-OpenHost's slot
+    after the last box slot). Tools needing another material or colour than
+    the first one cannot; a known spool material must match the file.
+    `spool` is ace.external_spool. Returns (rows, problems) like plan()."""
+    material = str(spool.get("material") or "").strip()
+    if material.lower() == "unknown":
+        material = ""
+    color = spool.get("color") if spool.get("status") == "ready" else None
+    first = filaments[used[0]] if used and used[0] < len(filaments) else {}
+    problems = {}
+    rows = []
+    for tool in used:
+        sliced = filaments[tool] if tool < len(filaments) else {}
+        if sliced and first and (sliced["type"].upper() != first["type"].upper()
+                                 or (sliced.get("color") or None) != (first.get("color") or None)):
+            problems[tool] = (f"T{tool} {sliced['type']} needs another spool:"
+                              " with the ACE off only the external spool feeds")
+        elif sliced.get("type") and material and sliced["type"].upper() != material.upper():
+            problems[tool] = f"T{tool} {sliced['type']} -> external spool holds {material}"
+        rows.append({
+            "tool": tool, "material": sliced.get("type", ""), "name": sliced.get("name", ""),
+            "color": rgb_to_hex(sliced.get("color")), "slot": spool.get("tool", -1),
+            "slot_material": material, "slot_color": rgb_to_hex(color),
+            "source": "blocked" if tool in problems else "external",
+            "reason": problems.get(tool),
+            "color_differs": bool(color and sliced.get("color")
+                                  and color_distance(sliced["color"], color) > COLOR_WARN_DISTANCE),
+        })
+    return rows, problems

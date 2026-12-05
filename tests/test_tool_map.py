@@ -235,6 +235,19 @@ class TestAutoMap(unittest.TestCase):
         self.assertEqual(list(wrong_slots([0], petg_black, {0: 1}, self.SLOTS)), [0])  # PETG-CF
         self.assertEqual(wrong_slots([0], petg_black, {}, [(0, "", None)]), {})     # unknown spool passes
 
+    def test_external_spool_with_ace_off(self):
+        from ace.print_tools import external_plan
+        petg = {"type": "PETG", "color": [0, 0, 0]}
+        spool = {"tool": 4, "status": "ready", "material": "PETG", "color": [255, 255, 255]}
+        rows, problems = external_plan([0], [petg], spool)
+        self.assertEqual((rows[0]["source"], rows[0]["slot"], rows[0]["color_differs"], problems),
+                         ("external", 4, True, {}))
+        _, problems = external_plan([0], [petg], dict(spool, material="PLA"))
+        self.assertIn("holds PLA", problems[0])
+        self.assertEqual(external_plan([0], [petg], {"tool": 4})[1], {})          # not set: not checked
+        _, problems = external_plan([0, 1], [petg, {"type": "PLA", "color": None}], spool)
+        self.assertEqual(list(problems), [1])                                     # second spool needed
+
     def test_plan_sources(self):
         from ace.print_tools import plan
         petg_black = [{"type": "PETG", "color": [0, 0, 0], "name": "CC3D"}]

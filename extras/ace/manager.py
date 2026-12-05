@@ -48,6 +48,7 @@ from .spool_handoff import SpoolHandoff
 
 # SV08: driver behaviours switched from Mainsail, saved in this variable (ACE_SET_LOGIC)
 LOGIC_VAR = "ace_logic"
+EXTERNAL_SPOOL_VAR = "ace_external_spool"
 RFID_SYNC_VAR = "ace_rfid_sync"
 LOGIC_SWITCHES = ("spool_handoff", "stall_pause", "prefer_loaded", "auto_unload", "orbiter_first",
                   "slot_pa")
@@ -490,12 +491,28 @@ class AceManager:
             return bool(self.ace_config.get("spool_handoff", False))
         return True
 
+    def external_tool(self):
+        """K2-OpenHost: the external spool is the slot after the last ACE slot (T4 with one ACE)."""
+        return get_tool_offset(0) + len(self.instances) * SLOTS_PER_ACE
+
+    def external_spool(self):
+        """The spool fed straight to the toolhead with the ACE off, set from the ACE panel."""
+        spool = dict(self.state.get(EXTERNAL_SPOOL_VAR, None) or {})
+        spool["tool"] = self.external_tool()
+        return spool
+
+    def set_external_spool(self, spool):
+        self.state.set_and_save(EXTERNAL_SPOOL_VAR, dict(spool))
+
     def apply_slot_pressure_advance(self, ace, tool):
+        self.apply_pressure_advance(ace.inventory[get_local_slot(tool, ace.instance_num)] or {})
+
+    def apply_pressure_advance(self, spool):
         """K2 OpenHost: the loaded spool's library pressure advance, else the
         printer.cfg value; a SET_PRESSURE_ADVANCE the file sends after T<n> still wins."""
         if not self.logic("slot_pa"):
             return
-        fid = (ace.inventory[get_local_slot(tool, ace.instance_num)] or {}).get("filament_id")
+        fid = spool.get("filament_id")
         entry = self.filament_library.get(fid) if fid else None
         pa = entry.get("pressure_advance") if entry else None
         if pa is None:
@@ -3898,6 +3915,7 @@ class AceManager:
                 # K2 OpenHost's print_info / print_mapping: what a file asks and the slot each tool got
                 "print_info": getattr(self, "print_info", None) or {},
                 "print_mapping": getattr(self, "print_mapping", None) or {},
+                "external_spool": self.external_spool(),
                 "endless_chain": {
                     str(k): v for k, v in self.endless_spool.get_chains().items()},
                 # SV08 (K2): runout groups of identical spools and their order

@@ -732,8 +732,32 @@ COLOR_NAMES = {
 }
 
 
+def _external_target(gcmd):
+    """The manager when T= names the external spool (the tool after the last ACE slot)."""
+    if "T" not in gcmd.get_command_parameters():
+        return None
+    manager = ace_get_manager(0)
+    return manager if gcmd.get_int("T") == manager.external_tool() else None
+
+
 def cmd_ACE_SET_SLOT(gcmd):
-    """Set slot inventory information."""
+    """Set slot inventory information. T=<last ACE tool + 1> is the external spool."""
+    external = _external_target(gcmd)
+    if external is not None:
+        if gcmd.get_int("EMPTY", 0):
+            external.set_external_spool({})
+            gcmd.respond_info("External spool cleared")
+            return
+        material = gcmd.get("MATERIAL", "").strip()
+        temp = gcmd.get_int("TEMP", 0)
+        if not material or not gcmd.get("COLOR", "") or not 0 < temp <= 300:
+            raise gcmd.error("COLOR, MATERIAL, and TEMP (1-300) must be set unless EMPTY=1")
+        custom_name = str((gcmd.get_command_parameters() or {}).get("FILAMENT_SETTINGS_ID", "") or "")
+        external.set_external_spool({"status": "ready", "material": material, "temp": temp,
+                                     "color": _parse_color(gcmd, gcmd.get("COLOR")),
+                                     "custom_name": custom_name, "source": "manual"})
+        gcmd.respond_info(f"External spool: {material}, {temp}°C")
+        return
     try:
         ace, idx = ace_get_instance_and_slot(gcmd)
 
@@ -905,6 +929,17 @@ def cmd_ACE_FILAMENT_RELOAD(gcmd):
 def cmd_ACE_SLOT_ASSIGN(gcmd):
     """Give a slot a library profile. COLOR= sets this spool's colour;
     LINK_TAG=1 also links the slot's tag SKU to the profile."""
+    external = _external_target(gcmd)
+    if external is not None:
+        manager, library = _library(gcmd)
+        fid = gcmd.get("ID").strip().upper()
+        entry = library.get(fid)
+        if entry is None:
+            raise gcmd.error(f"Profilo {fid} non trovato")
+        color = _parse_color(gcmd, gcmd.get("COLOR")) if gcmd.get("COLOR", "") else None
+        external.set_external_spool(apply_profile({"status": "ready"}, entry, "library", color=color))
+        gcmd.respond_info(f"External spool: {entry['brand']} {entry['name']} ({entry['material']})")
+        return
     try:
         ace, idx = ace_get_instance_and_slot(gcmd)
     except Exception as e:
@@ -2257,9 +2292,15 @@ def _print_plan(manager, path, file_name, chosen):
     reactor = manager.get_printer().get_reactor()
     filaments = print_tools.slicer_filaments(path)
     used = print_tools.tools_used(path, lambda: reactor.pause(reactor.NOW))
-    mapping, rows, problems = print_tools.plan(used, filaments, print_tools.ready_slots(), chosen)
-    error = ("ACE: no ready slot with the right material (" + "; ".join(problems.values()) + ")."
-             " Load the right spool, then start again") if problems else ""
+    if manager.get_ace_global_enabled():
+        mapping, rows, problems = print_tools.plan(used, filaments, print_tools.ready_slots(), chosen)
+        error = ("ACE: no ready slot with the right material (" + "; ".join(problems.values()) + ")."
+                 " Load the right spool, then start again") if problems else ""
+    else:
+        mapping = {}
+        rows, problems = print_tools.external_plan(used, filaments, manager.external_spool())
+        error = ("ACE: the external spool cannot print this file (" + "; ".join(problems.values()) + ")."
+                 " Mount the right spool (and set it in the ACE panel) or switch the ACE on") if problems else ""
     return mapping, {"filename": file_name, "tools": rows, "ok": not problems, "error": error,
                      "has_slicer_data": bool(filaments)}
 
@@ -2279,9 +2320,6 @@ def cmd_ACE_AUTO_TOOL_MAP(gcmd):
     replaces it, and with no slot of that material the print stops. The
     outcome is published as ace.print_mapping."""
     manager = ace_get_manager(0)
-    if not manager.get_ace_global_enabled():
-        gcmd.respond_info("ACE: ACE Pro disabled - no automatic slot choice")
-        return
     printer = manager.get_printer()
     sdcard = printer.lookup_object("virtual_sdcard", None)
     path = sdcard.file_path() if sdcard is not None else None
@@ -2290,6 +2328,18 @@ def cmd_ACE_AUTO_TOOL_MAP(gcmd):
         return
     reactor = printer.get_reactor()
     file_name = printer.lookup_object("print_stats").get_status(reactor.monotonic())["filename"]
+    if not manager.get_ace_global_enabled():
+        # ACE off: the external spool feeds; checked like K2-OpenHost's external slot
+        _, result = _print_plan(manager, path, file_name, None)
+        manager.print_mapping = result
+        if result["error"]:
+            raise gcmd.error(result["error"])
+        spool = manager.external_spool()
+        manager.apply_pressure_advance(spool)
+        gcmd.respond_info("ACE: ACE off - printing from the external spool"
+                          + (f" ({spool.get('material')})" if spool.get("material")
+                             else " (not set in the ACE panel: material not checked)"))
+        return
     chosen = _saved_choice(manager, file_name)
     mapping, result = _print_plan(manager, path, file_name, chosen)
     manager.print_mapping = result
