@@ -215,5 +215,26 @@ class TestManagerTMacro(unittest.TestCase):
         self.assertIn("tool_map_active", status)
 
 
+class TestAutoMap(unittest.TestCase):
+    """Material must match, colour only picks the closest slot (K2 OpenHost rule)."""
+    SLOTS = [(0, "PLA", [247, 230, 222]), (1, "PETG-CF", [0, 0, 0]),
+             (2, "PETG", [255, 255, 255]), (3, "PETG", [0, 0, 0])]
+
+    def test_material_then_closest_colour(self):
+        from ace.print_tools import auto_map
+        mapping, missing = auto_map([0, 1], [{"type": "petg", "color": [10, 10, 10]},
+                                             {"type": "PLA", "color": [0, 0, 255]}], self.SLOTS)
+        self.assertEqual((mapping, missing), ({0: 3, 1: 0}, []))
+        self.assertEqual(auto_map([0], [{"type": "ABS", "color": None}], self.SLOTS), ({}, [0]))
+
+    def test_wrong_material_is_reported_colour_is_not(self):
+        from ace.print_tools import wrong_slots
+        petg_black = [{"type": "PETG", "color": [0, 0, 0]}]
+        self.assertEqual(list(wrong_slots([0], petg_black, {}, self.SLOTS)), [0])   # T0 = PLA
+        self.assertEqual(wrong_slots([0], petg_black, {0: 2}, self.SLOTS), {})      # white PETG ok
+        self.assertEqual(list(wrong_slots([0], petg_black, {0: 1}, self.SLOTS)), [0])  # PETG-CF
+        self.assertEqual(wrong_slots([0], petg_black, {}, [(0, "", None)]), {})     # unknown spool passes
+
+
 if __name__ == "__main__":
     unittest.main()

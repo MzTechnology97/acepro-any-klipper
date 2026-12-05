@@ -15,6 +15,7 @@ from .config import (
     get_tool_offset,
     normalize_ace_slot_state,
 )
+from .filament_library import hex_to_rgb
 
 # Orca writes its summary about 30 KB before the end, its config after it.
 SUMMARY_BYTES = 128 * 1024
@@ -22,6 +23,8 @@ SUMMARY_BYTES = 128 * 1024
 # a summary (a few ms per chunk on a Pi-class host).
 CHUNK_BYTES = 64 * 1024
 FILAMENT_USED = re.compile(r'^;\s*filament used \[mm\]\s*=\s*(.+?)\s*$', re.M)
+FILAMENT_TYPE = re.compile(r'^;\s*filament_type\s*=\s*(.+?)\s*$', re.M)
+FILAMENT_COLOUR = re.compile(r'^;\s*filament_colour\s*=\s*(.+?)\s*$', re.M)
 TOOL_LINE = re.compile(r'^[ \t]*T(\d+)(?=[ \t;]|$)', re.M)
 
 # Filament present, or a spool the ACE is taking in right now.
@@ -99,3 +102,73 @@ def unusable_tools(used):
 
 def tool_names(tools):
     return ", ".join(f"T{tool}" for tool in tools)
+
+
+def slicer_filaments(path):
+    """[{"type": "PETG", "color": [r, g, b] or None}, ...] per sliced tool,
+    from Orca's config block at the end of the file; [] without one."""
+    with open(path, 'rb') as handle:
+        handle.seek(0, 2)
+        handle.seek(max(0, handle.tell() - SUMMARY_BYTES))
+        text = handle.read().decode('utf-8', 'replace')
+    types = FILAMENT_TYPE.findall(text)
+    if not types:
+        return []
+    colours = FILAMENT_COLOUR.findall(text)
+    colours = colours[-1].split(';') if colours else []
+    return [{"type": kind.strip(), "color": hex_to_rgb(colours[i]) if i < len(colours) else None}
+            for i, kind in enumerate(types[-1].split(';'))]
+
+
+def ready_slots():
+    """[(tool, material, [r, g, b])] for every ACE slot that could feed now;
+    material "" when the spool's is not known."""
+    first = get_tool_offset(0)
+    slots = []
+    for tool in range(first, first + len(ACE_INSTANCES) * SLOTS_PER_ACE):
+        if unusable_tools([tool]):
+            continue
+        instance_num = get_instance_from_tool(tool)
+        inventory = ACE_INSTANCES[instance_num].inventory[get_local_slot(tool, instance_num)]
+        material = str(inventory.get("material") or "").strip()
+        slots.append((tool, "" if material.lower() == "unknown" else material, inventory.get("color")))
+    return slots
+
+
+def color_distance(a, b):
+    if not a or not b:
+        return 3 * 255 ** 2
+    return sum((x - y) ** 2 for x, y in zip(a, b))
+
+
+def auto_map(used, filaments, slots):
+    """K2 OpenHost's rule: each used tool goes to the slot with its material
+    (case ignored) and the closest colour, the lowest slot on a tie.
+    Returns ({tool: slot tool}, [tools with no slot of their material])."""
+    mapping, missing = {}, []
+    for tool in used:
+        if tool >= len(filaments):
+            continue    # no slicer data for it: printed as sliced
+        wanted = filaments[tool]
+        same = [s for s in slots if s[1] and s[1].upper() == wanted["type"].upper()]
+        if not same:
+            missing.append(tool)
+            continue
+        mapping[tool] = min(same, key=lambda s: (color_distance(wanted["color"], s[2]), s[0]))[0]
+    return mapping, missing
+
+
+def wrong_slots(used, filaments, mapping, slots):
+    """{tool: reason} per used tool whose slot (after `mapping`) cannot feed
+    or holds another material than sliced; a spool of unknown material passes."""
+    by_tool = {s[0]: s for s in slots}
+    problems = {}
+    for tool in used:
+        target = mapping.get(tool, tool)
+        sliced = filaments[tool]["type"] if tool < len(filaments) else ""
+        slot = by_tool.get(target)
+        if slot is None:
+            problems[tool] = f"T{tool} {sliced} -> slot {target + 1} not ready"
+        elif sliced and slot[1] and slot[1].upper() != sliced.upper():
+            problems[tool] = f"T{tool} {sliced} -> slot {target + 1} holds {slot[1]}"
+    return problems
