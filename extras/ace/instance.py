@@ -696,6 +696,12 @@ class AceInstance:
                     inv["total"] = total
                 if current is not None:
                     inv["current"] = current
+                # OpenACE stage C: real tag length/weight (stock total=330 is a constant)
+                for key in ("filament_length_m", "spool_weight_g"):
+                    if result.get(key):
+                        inv[key] = result[key]
+                    else:
+                        inv.pop(key, None)
 
                 # The library profile of this SKU wins over the tag's own fields
                 # (a Bambu tag often arrives with only its SKU).
@@ -2444,6 +2450,7 @@ class AceInstance:
                     "hotbed_temp",
                     "diameter",
                     "total",
+                        "filament_length_m", "spool_weight_g",
                         "current"]:
                     if key in inv:
                         slot_data[key] = inv[key]
@@ -2655,6 +2662,7 @@ class AceInstance:
                                     "hotbed_temp",
                                     "diameter",
                                     "total",
+                                        "filament_length_m", "spool_weight_g",
                                         "current"]:
                                     self.inventory[idx].pop(key, None)
                                 # The kept profile now describes an untagged spool
@@ -2698,6 +2706,7 @@ class AceInstance:
                             "hotbed_temp",
                             "diameter",
                             "total",
+                                "filament_length_m", "spool_weight_g",
                                 "current"]:
                             self.inventory[idx].pop(key, None)
                         self._pending_rfid_queries.discard(idx)
@@ -3634,6 +3643,7 @@ class AceInstance:
                 "hotbed_temp",
                 "diameter",
                 "total",
+                "filament_length_m", "spool_weight_g",
                 "current",
                 "custom_name",  # acepro-any-klipper: slicer preset name (ACE_SET_SLOT FILAMENT_SETTINGS_ID=)
                 "filament_id", "source", "name", "orca_filament_id",  # filament library
