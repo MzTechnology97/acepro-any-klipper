@@ -2901,6 +2901,23 @@ class AceInstance:
             logging.warning(f"ACE[{self.instance_num}]: RFID lease error: {e}")
         return eventtime + self.RFID_LEASE_PERIOD_S
 
+    TELEMETRY_PERIOD_S = 2.
+
+    def _maybe_poll_telemetry(self):
+        # SV08: OpenACE Jobs2r7 get_telemetry (dryer NTCs at 0.1 C, heater mode/duty, loop gap)
+        info = getattr(self.serial_mgr, "device_info", None) or {}
+        if info.get("fa_telemetry") not in (1, "1", True) or self.firmware_update_active:
+            return
+        now = self.reactor.monotonic()
+        if now < getattr(self, "_telemetry_next_poll", 0):
+            return
+        self._telemetry_next_poll = now + self.TELEMETRY_PERIOD_S
+        def reply(response):
+            result = (response or {}).get("result")
+            if (response or {}).get("code") == 0 and isinstance(result, dict):
+                self._telemetry = result
+        self.send_request(self.protocol.build_debug_request("get_telemetry", {}), reply)
+
     def _maybe_poll_rfid_jobs(self):
         info = getattr(self.serial_mgr, "device_info", None) or {}
         if (info.get("fa_rfid_scan_jobs") not in (1, "1", True)
@@ -2947,6 +2964,7 @@ class AceInstance:
                 logging.warning(f"ACE[{self.instance_num}]: input loss check failed: {e}")
             self._maybe_live_diagnostics()
             self._maybe_poll_rfid_jobs()
+            self._maybe_poll_telemetry()
 
             # Restore pending feed assist after first successful heartbeat
             self._maybe_restore_pending_feed_assist()
@@ -3524,6 +3542,7 @@ class AceInstance:
         status["rfid_job_results"] = list(getattr(self, "_rfid_slot_results", None) or [None] * 4)
         status["feed_assist_slot"] = self._get_current_feed_assist_index()
         status["max_dryer_temperature"] = self.max_dryer_temperature
+        status["telemetry"] = dict(getattr(self, "_telemetry", None) or {})
 
         # Attach device info from last get_info response, if available
         device_info = getattr(self.serial_mgr, "device_info", {})

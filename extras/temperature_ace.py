@@ -16,6 +16,7 @@ class TemperatureACE:
         [temperature_sensor ace_temp]
         sensor_type: temperature_ace
         ace_instance: 0        # which ACE instance to read (default 0)
+        telemetry_field: box1_x10  # optional, OpenACE get_telemetry: heater1/2_x10, box1/2_x10
         min_temp: 0
         max_temp: 70
     """
@@ -25,6 +26,8 @@ class TemperatureACE:
         self.reactor = self.printer.get_reactor()
         self.name = config.get_name().split()[-1]
         self.instance_num = config.getint("ace_instance", 0)
+        # SV08: read a 0.1 C field of the OpenACE get_telemetry reply instead of the integer box temp
+        self.telemetry_field = config.get("telemetry_field", None)
 
         # Temperature state
         self.temp = 0.0
@@ -112,7 +115,12 @@ class TemperatureACE:
                 self._ace_instance = self._resolve_instance(self.instance_num)
 
             if self._ace_instance and hasattr(self._ace_instance, "_info"):
-                ace_temp = float(self._ace_instance._info.get("temp", 0.0) or 0.0)
+                if self.telemetry_field:
+                    raw = (getattr(self._ace_instance, "_telemetry", None) or {}).get(self.telemetry_field)
+                    # -9990 = stock NTC fault value; no reply yet = 0 like the integer sensor
+                    ace_temp = raw / 10.0 if isinstance(raw, (int, float)) and raw > -3000 else 0.0
+                else:
+                    ace_temp = float(self._ace_instance._info.get("temp", 0.0) or 0.0)
 
                 if not hasattr(self, "_sample_logged") and ace_temp > 0:
                     logging.info(
