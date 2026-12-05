@@ -2917,7 +2917,20 @@ class AceInstance:
             result = (response or {}).get("result")
             if (response or {}).get("code") == 0 and isinstance(result, dict):
                 self._telemetry = result
+                self._maybe_enable_mcu_temp(level, result, now)
         self.send_request(self.protocol.build_debug_request("get_telemetry", {}), reply)
+
+    def _maybe_enable_mcu_temp(self, level, telemetry, now):
+        # r8 key 15 is RAM-only (off after every ACE reboot): turn it back on when a
+        # temperature_ace sensor reads mcu_temp_x10, never after the firmware's own auto-off
+        if (level < 2 or not getattr(self, "want_mcu_temp", False)
+                or telemetry.get("mcu_temp_enable") != 0 or telemetry.get("mcu_temp_auto_off")
+                or now < getattr(self, "_mcu_temp_next_enable", 0)):
+            return
+        self._mcu_temp_next_enable = now + 30.
+        logging.info(f"ACE[{self.instance_num}]: enabling GD32 temperature (runtime key 15)")
+        self.send_request(self.protocol.build_debug_request(
+            "runtime_config", {"key": 15, "value": 1}), lambda response: None)
 
     def _maybe_poll_rfid_jobs(self):
         info = getattr(self.serial_mgr, "device_info", None) or {}

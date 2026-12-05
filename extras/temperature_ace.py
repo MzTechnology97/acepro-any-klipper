@@ -16,7 +16,8 @@ class TemperatureACE:
         [temperature_sensor ace_temp]
         sensor_type: temperature_ace
         ace_instance: 0        # which ACE instance to read (default 0)
-        telemetry_field: box1_x10  # optional, OpenACE get_telemetry: heater1/2_x10, box1/2_x10
+        telemetry_field: box1_x10  # optional, OpenACE get_telemetry: heater1/2_x10, box1/2_x10,
+                                   # mcu_temp_x10 (r8: the driver then turns the reading on)
         min_temp: 0
         max_temp: 70
     """
@@ -59,6 +60,8 @@ class TemperatureACE:
         """Resolve ACE instance references once Klipper is ready."""
         self._ace_manager = self.printer.lookup_object("ace", None)
         self._ace_instance = self._resolve_instance(self.instance_num)
+        if self._ace_instance and self.telemetry_field == "mcu_temp_x10":
+            self._ace_instance.want_mcu_temp = True
 
         if self._ace_instance:
             logging.info(
