@@ -2328,6 +2328,9 @@ def cmd_ACE_AUTO_TOOL_MAP(gcmd):
         return
     reactor = printer.get_reactor()
     file_name = printer.lookup_object("print_stats").get_status(reactor.monotonic())["filename"]
+    # K2-OpenHost: the file's flush matrix and pressure advance drive this print's tool changes
+    manager.print_metadata = dict(print_tools.print_metadata(path), file=file_name)
+    manager.print_logical_tool = None
     if not manager.get_ace_global_enabled():
         # ACE off: the external spool feeds; checked like K2-OpenHost's external slot
         _, result = _print_plan(manager, path, file_name, None)
@@ -2335,7 +2338,8 @@ def cmd_ACE_AUTO_TOOL_MAP(gcmd):
         if result["error"]:
             raise gcmd.error(result["error"])
         spool = manager.external_spool()
-        manager.apply_pressure_advance(spool)
+        used = [row["tool"] for row in result["tools"]]
+        manager.apply_pressure_advance(spool, used[0] if used else None)
         gcmd.respond_info("ACE: ACE off - printing from the external spool"
                           + (f" ({spool.get('material')})" if spool.get("material")
                              else " (not set in the ACE panel: material not checked)"))

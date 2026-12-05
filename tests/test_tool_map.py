@@ -261,6 +261,24 @@ class TestAutoMap(unittest.TestCase):
         _, rows, problems = plan([0], [{"type": "ABS", "color": None}], self.SLOTS)
         self.assertEqual((rows[0]["source"], list(problems)), ("blocked", [0]))
 
+    def test_print_metadata_flush_and_pressure_advance(self):
+        import os
+        import tempfile
+        from ace.print_tools import print_metadata, purge_mm
+        tail = ("G1 X1\n; flush_volumes_matrix = 0,240,120,0\n; flush_multiplier = 0.5\n"
+                "; enable_pressure_advance = 1,0\n; pressure_advance = 0.035,0.02\n")
+        with tempfile.NamedTemporaryFile("w", suffix=".gcode", delete=False) as handle:
+            handle.write(tail)
+        try:
+            meta = print_metadata(handle.name)
+        finally:
+            os.unlink(handle.name)
+        self.assertEqual(meta, {"matrix": [[0, 120], [60, 0]], "pressure_advance": {0: 0.035}})
+        self.assertAlmostEqual(purge_mm(meta["matrix"], 0, 1), 120 / 2.4053, places=1)  # ~49.9 mm
+        self.assertIsNone(purge_mm(meta["matrix"], None, 1))                            # first load
+        self.assertIsNone(purge_mm(meta["matrix"], 1, 1))
+        self.assertIsNone(purge_mm(meta["matrix"], 0, 5))
+
 
 if __name__ == "__main__":
     unittest.main()

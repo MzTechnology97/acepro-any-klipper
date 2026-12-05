@@ -5,6 +5,7 @@ print that needs an empty slot ends before anything moves.
 The file parsing follows kx_print_tools.py of the Kobra Klipper fork, which
 does the same check for the Kobra X's own tools.
 """
+import math
 import re
 
 from .config import (
@@ -25,6 +26,10 @@ CHUNK_BYTES = 64 * 1024
 FILAMENT_USED = re.compile(r'^;\s*filament used \[mm\]\s*=\s*(.+?)\s*$', re.M)
 FILAMENT_TYPE = re.compile(r'^;\s*filament_type\s*=\s*(.+?)\s*$', re.M)
 FILAMENT_COLOUR = re.compile(r'^;\s*filament_colour\s*=\s*(.+?)\s*$', re.M)
+FLUSH_MATRIX = re.compile(r'^;\s*flush_volumes_matrix\s*=\s*(.+?)\s*$', re.M)
+FLUSH_MULTIPLIER = re.compile(r'^;\s*flush_multiplier\s*=\s*(.+?)\s*$', re.M)
+PA_ENABLED = re.compile(r'^;\s*enable_pressure_advance\s*=\s*(.+?)\s*$', re.M)
+PA_VALUES = re.compile(r'^;\s*pressure_advance\s*=\s*(.+?)\s*$', re.M)
 FILAMENT_NAME = re.compile(r'^;\s*filament_settings_id\s*=\s*(.+?)\s*$', re.M)
 # colours further apart than this get a "colour differs" note (never a block)
 COLOR_WARN_DISTANCE = 3 * 48 ** 2
@@ -107,13 +112,28 @@ def tool_names(tools):
     return ", ".join(f"T{tool}" for tool in tools)
 
 
-def slicer_filaments(path):
-    """[{"type": "PETG", "color": [r, g, b] or None}, ...] per sliced tool,
-    from Orca's config block at the end of the file; [] without one."""
+def _tail(path):
     with open(path, 'rb') as handle:
         handle.seek(0, 2)
         handle.seek(max(0, handle.tell() - SUMMARY_BYTES))
-        text = handle.read().decode('utf-8', 'replace')
+        return handle.read().decode('utf-8', 'replace')
+
+
+def _numbers(pattern, text):
+    found = pattern.findall(text)
+    if not found:
+        return None
+    try:
+        values = [float(v) for v in found[-1].split(',')]
+    except ValueError:
+        return None
+    return values if all(math.isfinite(v) and v >= 0 for v in values) else None
+
+
+def slicer_filaments(path):
+    """[{"type": "PETG", "color": [r, g, b] or None}, ...] per sliced tool,
+    from Orca's config block at the end of the file; [] without one."""
+    text = _tail(path)
     types = FILAMENT_TYPE.findall(text)
     if not types:
         return []
@@ -248,3 +268,31 @@ def external_plan(used, filaments, spool):
                                   and color_distance(sliced["color"], color) > COLOR_WARN_DISTANCE),
         })
     return rows, problems
+
+
+def print_metadata(path):
+    """K2-OpenHost (box_gcode): what the file says for tool changes.
+    matrix: Orca's flush_volumes_matrix (mm3, square, by file tool) times
+    flush_multiplier, or None. pressure_advance: {file tool: value} for the
+    filaments whose profile enables pressure advance (Orca then sends
+    SET_PRESSURE_ADVANCE itself, so the file's value wins over the library)."""
+    text = _tail(path)
+    volumes = _numbers(FLUSH_MATRIX, text) or []
+    size = math.isqrt(len(volumes))
+    multiplier = (_numbers(FLUSH_MULTIPLIER, text) or [1.])[0]
+    matrix = ([[v * multiplier for v in volumes[i * size:(i + 1) * size]] for i in range(size)]
+              if size and size * size == len(volumes) else None)
+    enabled = _numbers(PA_ENABLED, text) or []
+    values = _numbers(PA_VALUES, text) or []
+    pressure_advance = {tool: values[tool] for tool, on in enumerate(enabled)
+                        if on and tool < len(values)}
+    return {"matrix": matrix, "pressure_advance": pressure_advance}
+
+
+def purge_mm(matrix, source, target, diameter=1.75):
+    """Purge length of a T<source> -> T<target> change (file tools) from the
+    flush matrix; None when the matrix does not cover it."""
+    if (matrix is None or source is None or target is None or source < 0 or target < 0
+            or source == target or source >= len(matrix) or target >= len(matrix[source])):
+        return None
+    return matrix[source][target] / (math.pi * (diameter / 2.) ** 2)

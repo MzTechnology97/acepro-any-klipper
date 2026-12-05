@@ -57,7 +57,7 @@ from .moonraker_lane_sync import MoonrakerLaneSyncAdapter
 from .filament_library import (
     FilamentLibrary, LibraryError, apply_profile, detach_profile, hex_to_rgb)
 from .tool_map import ToolMap
-from . import commands, connection_pause
+from . import commands, connection_pause, print_tools
 from .config import read_ace_config
 from .protocol import (
     create_protocol_adapter,
@@ -504,13 +504,38 @@ class AceManager:
     def set_external_spool(self, spool):
         self.state.set_and_save(EXTERNAL_SPOOL_VAR, dict(spool))
 
-    def apply_slot_pressure_advance(self, ace, tool):
-        self.apply_pressure_advance(ace.inventory[get_local_slot(tool, ace.instance_num)] or {})
+    def _print_file_metadata(self):
+        """What ACE_AUTO_TOOL_MAP read from the file now printing, else {}."""
+        meta = getattr(self, "print_metadata", None) or {}
+        stats = self.tool_map._print_stats()
+        if (stats.get("state") not in ("printing", "paused")
+                or not self.tool_map._same_file(meta.get("file"), stats.get("filename", ""))):
+            return {}
+        return meta
 
-    def apply_pressure_advance(self, spool):
-        """K2 OpenHost: the loaded spool's library pressure advance, else the
-        printer.cfg value; a SET_PRESSURE_ADVANCE the file sends after T<n> still wins."""
+    def slicer_purge_length(self):
+        """K2-OpenHost: during a print, a T<a> -> T<b> change purges what the
+        slicer's flush matrix says."""
+        change = getattr(self, "print_tool_change", None)
+        matrix = self._print_file_metadata().get("matrix")
+        return print_tools.purge_mm(matrix, change[0], change[1]) if change and matrix else None
+
+    def apply_slot_pressure_advance(self, ace, tool):
+        change = getattr(self, "print_tool_change", None)
+        file_tool = change[1] if change else getattr(self, "print_logical_tool", None)
+        self.apply_pressure_advance(ace.inventory[get_local_slot(tool, ace.instance_num)] or {}, file_tool)
+
+    def apply_pressure_advance(self, spool, file_tool=None):
+        """K2 OpenHost: when the file enables pressure advance for this file
+        tool, its value (Orca also sends it); else the spool's library value,
+        else the printer.cfg value."""
         if not self.logic("slot_pa"):
+            return
+        from_file = self._print_file_metadata().get("pressure_advance") or {}
+        if file_tool in from_file:
+            pa, origin = from_file[file_tool], f"G-code, T{file_tool}"
+            self.gcode.run_script_from_command(f"SET_PRESSURE_ADVANCE ADVANCE={float(pa):.4f}")
+            self.gcode.respond_info(f"ACE: pressure advance {float(pa):.4f} ({origin})")
             return
         fid = spool.get("filament_id")
         entry = self.filament_library.get(fid) if fid else None
@@ -3757,7 +3782,13 @@ class AceManager:
             toolchange_purge_length = self.toolchange_purge_length
             toolchange_purge_speed = self.toolchange_purge_speed
 
-            if is_endless_spool and current_tool != -1:
+            slicer = None if (is_endless_spool or self.purge_override_pending) else self.slicer_purge_length()
+            if slicer is not None:
+                purge_length = round(slicer, 1)
+                self.gcode.respond_info(
+                    f"ACE: purge {purge_length} mm from the slicer's flush matrix "
+                    f"(T{self.print_tool_change[0]} -> T{self.print_tool_change[1]})")
+            elif is_endless_spool and current_tool != -1:
                 purge_length = int(toolchange_purge_length * 1.5)
             else:
                 purge_length = toolchange_purge_length
@@ -3834,7 +3865,13 @@ class AceManager:
                     target = self.tool_map.resolve(tool_idx, gcmd)
                     # SV08 (K2 runout_start_slot): an identical spool already loaded is used
                     target = self.endless_spool.prefer_loaded(target, gcmd)
-                    commands.cmd_ACE_CHANGE_TOOL(self, gcmd, target)
+                    # the file's tools of this change: flush matrix and pressure advance
+                    self.print_tool_change = (getattr(self, "print_logical_tool", None), tool_idx)
+                    try:
+                        commands.cmd_ACE_CHANGE_TOOL(self, gcmd, target)
+                        self.print_logical_tool = tool_idx
+                    finally:
+                        self.print_tool_change = None
 
                 return tool_macro
 
