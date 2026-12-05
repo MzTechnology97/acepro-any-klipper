@@ -15,7 +15,7 @@ from .config import (
     get_tool_offset,
     normalize_ace_slot_state,
 )
-from .filament_library import hex_to_rgb
+from .filament_library import hex_to_rgb, rgb_to_hex
 
 # Orca writes its summary about 30 KB before the end, its config after it.
 SUMMARY_BYTES = 128 * 1024
@@ -25,6 +25,9 @@ CHUNK_BYTES = 64 * 1024
 FILAMENT_USED = re.compile(r'^;\s*filament used \[mm\]\s*=\s*(.+?)\s*$', re.M)
 FILAMENT_TYPE = re.compile(r'^;\s*filament_type\s*=\s*(.+?)\s*$', re.M)
 FILAMENT_COLOUR = re.compile(r'^;\s*filament_colour\s*=\s*(.+?)\s*$', re.M)
+FILAMENT_NAME = re.compile(r'^;\s*filament_settings_id\s*=\s*(.+?)\s*$', re.M)
+# colours further apart than this get a "colour differs" note (never a block)
+COLOR_WARN_DISTANCE = 3 * 48 ** 2
 TOOL_LINE = re.compile(r'^[ \t]*T(\d+)(?=[ \t;]|$)', re.M)
 
 # Filament present, or a spool the ACE is taking in right now.
@@ -116,7 +119,10 @@ def slicer_filaments(path):
         return []
     colours = FILAMENT_COLOUR.findall(text)
     colours = colours[-1].split(';') if colours else []
-    return [{"type": kind.strip(), "color": hex_to_rgb(colours[i]) if i < len(colours) else None}
+    names = FILAMENT_NAME.findall(text)
+    names = [n.strip().strip('"') for n in names[-1].split(';')] if names else []
+    return [{"type": kind.strip(), "color": hex_to_rgb(colours[i]) if i < len(colours) else None,
+             "name": names[i] if i < len(names) else ""}
             for i, kind in enumerate(types[-1].split(';'))]
 
 
@@ -172,3 +178,41 @@ def wrong_slots(used, filaments, mapping, slots):
         elif sliced and slot[1] and slot[1].upper() != sliced.upper():
             problems[tool] = f"T{tool} {sliced} -> slot {target + 1} holds {slot[1]}"
     return problems
+
+
+def plan(used, filaments, slots, chosen=None):
+    """The slot of each used tool and why: the one rule of the start macro
+    (ACE_AUTO_TOOL_MAP) and of the preview (ACE_PRINT_INFO). `chosen` is the
+    map picked for the file (slicer, Mainsail, Printbuddy) or None. A chosen
+    slot that cannot feed or holds another material is replaced by the
+    automatic one. Returns (mapping, rows, problems): rows describe each tool,
+    problems is {tool: reason} for the tools still without a right slot."""
+    mapping = dict(chosen or {})
+    redo = wrong_slots(used, filaments, mapping, slots) if chosen is not None else dict.fromkeys(used)
+    auto = {}
+    if filaments and redo:
+        auto, _ = auto_map(sorted(redo), filaments, slots)
+        mapping.update(auto)
+    problems = wrong_slots(used, filaments, mapping, slots)
+    by_tool = {s[0]: s for s in slots}
+    rows = []
+    for tool in used:
+        sliced = filaments[tool] if tool < len(filaments) else {}
+        slot = mapping.get(tool, tool)
+        held = by_tool.get(slot)
+        if tool in problems:
+            source = "blocked"
+        elif tool in auto:
+            source = "replaced" if chosen is not None else "auto"
+        else:
+            source = "chosen" if chosen is not None else "as_sliced"
+        rows.append({
+            "tool": tool, "material": sliced.get("type", ""), "name": sliced.get("name", ""),
+            "color": rgb_to_hex(sliced.get("color")), "slot": slot,
+            "slot_material": held[1] if held else "", "slot_color": rgb_to_hex(held[2]) if held else "",
+            "source": source,
+            "reason": problems.get(tool) or (redo.get(tool) if source == "replaced" else None),
+            "color_differs": bool(held and sliced.get("color") and held[2]
+                                  and color_distance(sliced["color"], held[2]) > COLOR_WARN_DISTANCE),
+        })
+    return mapping, rows, problems

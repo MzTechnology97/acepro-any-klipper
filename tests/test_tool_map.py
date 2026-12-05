@@ -235,6 +235,19 @@ class TestAutoMap(unittest.TestCase):
         self.assertEqual(list(wrong_slots([0], petg_black, {0: 1}, self.SLOTS)), [0])  # PETG-CF
         self.assertEqual(wrong_slots([0], petg_black, {}, [(0, "", None)]), {})     # unknown spool passes
 
+    def test_plan_sources(self):
+        from ace.print_tools import plan
+        petg_black = [{"type": "PETG", "color": [0, 0, 0], "name": "CC3D"}]
+        mapping, rows, problems = plan([0], petg_black, self.SLOTS)            # nothing chosen
+        self.assertEqual((mapping, rows[0]["source"], problems), ({0: 3}, "auto", {}))
+        mapping, rows, _ = plan([0], petg_black, self.SLOTS, {})                # slicer: as sliced = PLA
+        self.assertEqual((mapping, rows[0]["source"]), ({0: 3}, "replaced"))
+        self.assertIn("holds PLA", rows[0]["reason"])
+        mapping, rows, _ = plan([0], petg_black, self.SLOTS, {0: 2})            # white PETG kept
+        self.assertEqual((mapping, rows[0]["source"], rows[0]["color_differs"]), ({0: 2}, "chosen", True))
+        _, rows, problems = plan([0], [{"type": "ABS", "color": None}], self.SLOTS)
+        self.assertEqual((rows[0]["source"], list(problems)), ("blocked", [0]))
+
 
 if __name__ == "__main__":
     unittest.main()

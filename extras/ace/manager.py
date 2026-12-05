@@ -49,7 +49,8 @@ from .spool_handoff import SpoolHandoff
 # SV08: driver behaviours switched from Mainsail, saved in this variable (ACE_SET_LOGIC)
 LOGIC_VAR = "ace_logic"
 RFID_SYNC_VAR = "ace_rfid_sync"
-LOGIC_SWITCHES = ("spool_handoff", "stall_pause", "prefer_loaded", "auto_unload", "orbiter_first")
+LOGIC_SWITCHES = ("spool_handoff", "stall_pause", "prefer_loaded", "auto_unload", "orbiter_first",
+                  "slot_pa")
 from .idle_assist import IdleFeedAssist
 from .moonraker_lane_sync import MoonrakerLaneSyncAdapter
 from .filament_library import (
@@ -488,6 +489,24 @@ class AceManager:
         if name == "spool_handoff":
             return bool(self.ace_config.get("spool_handoff", False))
         return True
+
+    def apply_slot_pressure_advance(self, ace, tool):
+        """K2 OpenHost: the loaded spool's library pressure advance, else the
+        printer.cfg value; a SET_PRESSURE_ADVANCE the file sends after T<n> still wins."""
+        if not self.logic("slot_pa"):
+            return
+        fid = (ace.inventory[get_local_slot(tool, ace.instance_num)] or {}).get("filament_id")
+        entry = self.filament_library.get(fid) if fid else None
+        pa = entry.get("pressure_advance") if entry else None
+        if pa is None:
+            configfile = self.printer.lookup_object("configfile")
+            settings = configfile.get_status(self.reactor.monotonic())["settings"]
+            pa = (settings.get("extruder") or {}).get("pressure_advance", 0.)
+            origin = "printer.cfg"
+        else:
+            origin = entry.get("name") or fid
+        self.gcode.run_script_from_command(f"SET_PRESSURE_ADVANCE ADVANCE={float(pa):.4f}")
+        self.gcode.respond_info(f"ACE: pressure advance {float(pa):.4f} ({origin})")
 
     def _handle_ready(self):
         """
@@ -3739,6 +3758,8 @@ class AceManager:
                 f"PURGE_MAX_CHUNK_LENGTH={self.purge_max_chunk_length}"
             )
 
+            self.apply_slot_pressure_advance(target_ace, target_tool)
+
             # One-shot: a value set with ACE_SET_PURGE_AMOUNT applies to this tool change only.
             if self.purge_override_pending:
                 self.toolchange_purge_length = self.default_color_change_purge_length
@@ -3874,6 +3895,9 @@ class AceManager:
                 "toolhead_sensor": toolhead_sensor,
                 "rdm_sensor": rdm_sensor,
                 **self.tool_map.status(),
+                # K2 OpenHost's print_info / print_mapping: what a file asks and the slot each tool got
+                "print_info": getattr(self, "print_info", None) or {},
+                "print_mapping": getattr(self, "print_mapping", None) or {},
                 "endless_chain": {
                     str(k): v for k, v in self.endless_spool.get_chains().items()},
                 # SV08 (K2): runout groups of identical spools and their order

@@ -2253,13 +2253,31 @@ def cmd_ACE_CHECK_PRINT_TOOLS(gcmd):
                       " each with a usable spool")
 
 
+def _print_plan(manager, path, file_name, chosen):
+    reactor = manager.get_printer().get_reactor()
+    filaments = print_tools.slicer_filaments(path)
+    used = print_tools.tools_used(path, lambda: reactor.pause(reactor.NOW))
+    mapping, rows, problems = print_tools.plan(used, filaments, print_tools.ready_slots(), chosen)
+    error = ("ACE: no ready slot with the right material (" + "; ".join(problems.values()) + ")."
+             " Load the right spool, then start again") if problems else ""
+    return mapping, {"filename": file_name, "tools": rows, "ok": not problems, "error": error,
+                     "has_slicer_data": bool(filaments)}
+
+
+def _saved_choice(manager, file_name):
+    if not manager.tool_map.has_selection_for(file_name):
+        return None
+    return {int(k): v for k, v in manager.tool_map.status()["tool_map"].items()}
+
+
 def cmd_ACE_AUTO_TOOL_MAP(gcmd):
     """Send each tool the print uses to the ready slot with its material and
     the closest colour (K2 OpenHost's rule). A choice already made for the
     file is kept (the Orca plugin's line at the top of the G-code, the spool
     picker, any ACE_SET_TOOL_MAP FILE= sent before the start) unless its slot
     cannot feed or holds another material: then the automatic choice
-    replaces it, and with no slot of that material the print stops."""
+    replaces it, and with no slot of that material the print stops. The
+    outcome is published as ace.print_mapping."""
     manager = ace_get_manager(0)
     if not manager.get_ace_global_enabled():
         gcmd.respond_info("ACE: ACE Pro disabled - no automatic slot choice")
@@ -2272,28 +2290,53 @@ def cmd_ACE_AUTO_TOOL_MAP(gcmd):
         return
     reactor = printer.get_reactor()
     file_name = printer.lookup_object("print_stats").get_status(reactor.monotonic())["filename"]
-    filaments = print_tools.slicer_filaments(path)
-    used = print_tools.tools_used(path, lambda: reactor.pause(reactor.NOW))
-    slots = print_tools.ready_slots()
-    chosen = manager.tool_map.has_selection_for(file_name)
-    mapping = ({int(k): v for k, v in manager.tool_map.status()["tool_map"].items()}
-               if chosen else {})
-    redo = print_tools.wrong_slots(used, filaments, mapping, slots) if chosen else dict.fromkeys(used)
-    if filaments and redo:
-        # a tool with no slot of its material keeps its slot: the check below stops it if wrong
-        auto, _ = print_tools.auto_map(sorted(redo), filaments, slots)
-        for tool, reason in redo.items():
-            if chosen and tool in auto:
-                gcmd.respond_info(f"ACE: {reason} - using slot {auto[tool] + 1} instead")
-        mapping.update(auto)
+    chosen = _saved_choice(manager, file_name)
+    mapping, result = _print_plan(manager, path, file_name, chosen)
+    manager.print_mapping = result
+    sources = [row["source"] for row in result["tools"]]
+    if "auto" in sources or "replaced" in sources:
         manager.tool_map.set(mapping, file_name)
-    elif chosen:
+    for row in result["tools"]:
+        if row["source"] == "replaced":
+            gcmd.respond_info(f"ACE: {row['reason']} - using slot {row['slot'] + 1} instead")
+    if chosen is not None and "replaced" not in sources:
         gcmd.respond_info("ACE: keeping the slot choice made for this file")
-    problems = print_tools.wrong_slots(used, filaments, mapping, slots)
-    if problems:
-        raise gcmd.error("ACE: no ready slot with the right material (" + "; ".join(problems.values()) + ")."
-                         " Load the right spool, then start again")
+    if result["error"]:
+        raise gcmd.error(result["error"])
     gcmd.respond_info(manager.tool_map.describe())
+
+
+def cmd_ACE_PRINT_INFO(gcmd):
+    """Preview, without moving anything, the slot each tool of a G-code file
+    would get at start (same rule as ACE_AUTO_TOOL_MAP), published as
+    ace.print_info for Mainsail, Printbuddy and other clients. MAP=0:3 checks
+    the caller's choice instead of the one saved for the file."""
+    manager = ace_get_manager(0)
+    printer = manager.get_printer()
+    file_name = gcmd.get("FILENAME").strip().lstrip("/")
+    sdcard = printer.lookup_object("virtual_sdcard", None)
+    root = os.path.realpath(getattr(sdcard, "sdcard_dirname", "") or "")
+    path = os.path.realpath(os.path.join(root, file_name))
+    # FILENAME comes from clients: stay inside the gcodes folder
+    if not root or not path.startswith(root + os.sep) or not os.path.isfile(path):
+        raise gcmd.error(f"ACE_PRINT_INFO: no G-code file '{file_name}'")
+    raw = gcmd.get("MAP", None)
+    if raw is not None:
+        from .tool_map import parse_map_string
+        try:
+            chosen = parse_map_string(raw)
+        except ValueError as e:
+            raise gcmd.error(f"ACE_PRINT_INFO: {e}")
+    else:
+        chosen = _saved_choice(manager, file_name)
+    _, result = _print_plan(manager, path, file_name, chosen)
+    manager.print_info = result
+    for row in result["tools"]:
+        gcmd.respond_info(f"ACE: T{row['tool']} {row['material'] or '?'} {row['color']} -> slot {row['slot'] + 1}"
+                          f" {row['slot_material'] or '?'} {row['slot_color']} ({row['source']})"
+                          + (f" - {row['reason']}" if row["reason"] else "")
+                          + (" - colour differs" if row["color_differs"] else ""))
+    gcmd.respond_info(result["error"] or "ACE: every tool has a slot with its material")
 
 def toolchange_homing_script(needed_axes, homed_axes):
     """The homing a tool change runs first, or None: only axes it needs
@@ -3550,6 +3593,8 @@ ACE_COMMANDS = [
      "Map G-code tools to ACE slots for a print. MAP=0:5,1:2 [FILE=<gcode file>] [KEEP_EXISTING=1]"),
     ("ACE_AUTO_TOOL_MAP", cmd_ACE_AUTO_TOOL_MAP,
      "Choose the slot for each tool of the print by material and colour, unless a choice was made"),
+    ("ACE_PRINT_INFO", cmd_ACE_PRINT_INFO,
+     "Preview the slot each tool of a file would get (ace.print_info). FILENAME=<gcode> [MAP=0:3]"),
     ("ACE_CLEAR_TOOL_MAP", cmd_ACE_CLEAR_TOOL_MAP, "Clear the tool map (print tools as sliced)"),
     ("ACE_GET_TOOL_MAP", cmd_ACE_GET_TOOL_MAP, "Show the current tool map"),
 ]
