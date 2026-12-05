@@ -189,7 +189,9 @@ class SpoolRemaining:
             if entry is None or entry.get("sig") != sig:
                 self.data[key] = {"sig": sig, "total_m": total, "used_m": 0.0, "src": source}
                 changed = True
-            elif entry.get("src") != "manual" and entry.get("total_m") != total:
+            # a tag length outlives the ACE's RAM (OpenACE forgets it on reboot until the next read)
+            elif (entry.get("src") != "manual" and entry.get("total_m") != total
+                    and (source == "tag" or entry.get("src") != "tag")):
                 old = float(entry.get("total_m") or total)
                 entry["used_m"] = round(float(entry.get("used_m") or 0.0) * total / old, 3)
                 entry.update(total_m=total, src=source)

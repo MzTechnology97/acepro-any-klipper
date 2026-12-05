@@ -70,6 +70,13 @@ class TestSpoolRemaining(unittest.TestCase):
         self.ace.inventory[0]["filament_id"] = "W1"
         self.est.sync_slots()
         self.assertEqual((self.est.status()["0"]["percent"], self.est.status()["0"]["length_source"]), (50.0, "weight"))
+        # the tag's length wins and is kept when the ACE reboots and forgets it
+        self.ace.inventory[0]["filament_length_m"] = 300
+        self.est.sync_slots()
+        self.assertEqual(self.est.status()["0"]["length_source"], "tag")
+        del self.ace.inventory[0]["filament_length_m"]
+        self.est.sync_slots()
+        self.assertEqual((self.est.status()["0"]["total_m"], self.est.status()["0"]["percent"]), (300.0, 50.0))
 
     def test_circumference(self):
         self.assertEqual(sr.percent_from_circumference(508.3, "Bambu Lab"), 100.0)
