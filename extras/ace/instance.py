@@ -2634,6 +2634,11 @@ class AceInstance:
                                 self.manager.endless_spool.clear_unusable(self.tool_offset + idx)
                             except Exception:
                                 pass
+                            # SV08: and its remaining starts over (full, or unknown for a tagged spool)
+                            try:
+                                self.manager.spool_remaining.on_spool_inserted(self.tool_offset + idx)
+                            except Exception:
+                                logging.exception("ACE: spool remaining reset failed")
                         if new_status == AceSlotStateMachineState.READY.value and old_status in (
                                 AceSlotStateMachineState.EMPTY.value,
                                 AceSlotStateMachineState.PRELOAD.value,

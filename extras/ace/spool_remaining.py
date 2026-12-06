@@ -18,6 +18,10 @@ Nominal length, first known of (K2-OpenHost order, plus spool weight):
 shortcut: the ACE firmware exposes no tag UID, so the estimate follows the
 spool in its slot: removing it ends the estimate and a spool moved to another
 slot starts again from full. Key it by UID once OpenACE reports one.
+
+A spool with an RFID tag shows no remaining until it is known: measured from
+its revolutions during a print, or set by hand. A spool without a tag starts
+at 100 % on every insertion.
 """
 import logging
 
@@ -202,24 +206,40 @@ class SpoolRemaining:
         if changed:
             self.save()
 
-    def set_spool(self, tool, total_m=None, percent=None, weight_g=None):
-        """ACE_SPOOL_NEW: a spool that is not full or not 1 kg."""
+    def on_spool_inserted(self, tool):
+        """A spool went into an empty slot: whatever was there is gone, even when
+        the swap was faster than the sampling and the profile is the same."""
+        if self.data.pop(str(tool), None) is not None:
+            self.save()
+
+    def set_spool(self, tool, total_m=None, percent=None, weight_g=None, remaining_g=None):
+        """ACE_SPOOL_NEW: a spool that is not full or not 1 kg, or its remaining grams."""
         inv = dict(self._slots()).get(tool)
         sig = spool_signature(inv)
         if sig is None:
             raise ValueError(f"T{tool} has no ready spool")
+        g_per_m = grams_per_m(inv.get("material"))
         if total_m:
             total, source = float(total_m), "manual"
         elif weight_g:
-            total, source = round(float(weight_g) / grams_per_m(inv.get("material")), 1), "manual"
+            total, source = round(float(weight_g) / g_per_m, 1), "manual"
         else:
             total, source = self.nominal(inv)
         # "manual": lengths given by hand are not replaced by later profile edits
-        left = 100.0 if percent is None else max(0.0, min(100.0, float(percent)))
-        self.data[str(tool)] = {"sig": sig, "total_m": total, "src": source,
-                                "used_m": round(total * (1 - left / 100.0), 3)}
+        if remaining_g is not None:
+            left_m = max(0.0, float(remaining_g)) / g_per_m
+            if left_m > total:                  # more than a full spool of the nominal length
+                total, source = round(left_m, 1), "manual"
+            left = 100.0 * left_m / total
+        else:
+            left = 100.0 if percent is None else max(0.0, min(100.0, float(percent)))
+        entry = {"sig": sig, "total_m": total, "src": source,
+                 "used_m": round(total * (1 - left / 100.0), 3)}
+        if remaining_g is not None or percent is not None:
+            entry["calibrated"] = "manual"      # known remaining: shown on a tagged spool, no rotation pass
+        self.data[str(tool)] = entry
         self.save()
-        return self.data[str(tool)]
+        return entry
 
     # -- revolutions from RFID tag passes (OpenACE R3) ----------------------
     def tag_pass_slot(self, inst_num):
@@ -307,15 +327,16 @@ class SpoolRemaining:
 
     def status(self):
         """{tool: {total_m, remaining_m, remaining_g, percent, length_source, source}}."""
-        g_per_m = {str(tool): grams_per_m(inv.get("material")) for tool, inv in self._slots()}
+        slots = {str(tool): inv for tool, inv in self._slots()}
         out = {}
         for key, entry in self.data.items():
             total = float(entry.get("total_m") or 0.0)
-            if total <= 0:
-                continue
+            inv = slots.get(key) or {}
+            if total <= 0 or (inv.get("rfid") and not entry.get("calibrated")):
+                continue                        # a tagged spool waits for its measured remaining
             left = max(0.0, total - float(entry.get("used_m") or 0.0))
             out[key] = {"total_m": round(total, 1), "remaining_m": round(left, 1),
-                        "remaining_g": round(left * g_per_m.get(key, DEFAULT_WEIGHT_G / FALLBACK_M)),
+                        "remaining_g": round(left * grams_per_m(inv.get("material"))),
                         "percent": round(100.0 * left / total, 1),
                         "length_source": entry.get("src", "material"), "source": "klipper",
                         "calibrated": entry.get("calibrated", "")}

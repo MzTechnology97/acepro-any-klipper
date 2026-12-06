@@ -117,6 +117,24 @@ class TestSpoolRemaining(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.est.set_spool(2)
 
+    def test_remaining_grams_and_tagged_spools(self):
+        # PETG 327 m/kg: 400 g = 130.8 m of the 327 m nominal
+        self.assertEqual(self.est.set_spool(0, remaining_g=400)["total_m"], 327.0)
+        self.assertEqual((self.est.status()["0"]["remaining_g"], self.est.status()["0"]["percent"]), (400, 40.0))
+        self.assertEqual(self.est.set_spool(0, remaining_g=1500)["total_m"], 490.5)   # bigger than 1 kg
+        self.assertEqual(self.est.status()["0"]["percent"], 100.0)
+        # a tagged spool shows nothing until its remaining is measured or set
+        self.ace.inventory[3]["rfid"] = True
+        self.assertNotIn("3", self.est.status())
+        self.est.set_spool(3, remaining_g=200)
+        self.assertEqual(self.est.status()["3"]["remaining_g"], 200)
+        # reinserted: the untagged spool is full again, the tagged one unknown again
+        self.est.on_spool_inserted(0)
+        self.est.on_spool_inserted(3)
+        self.est.sync_slots()
+        self.assertEqual(self.est.status()["0"]["percent"], 100.0)
+        self.assertNotIn("3", self.est.status())
+
 
 if __name__ == "__main__":
     unittest.main()
