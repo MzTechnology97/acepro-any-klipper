@@ -34,9 +34,16 @@ partial/no-tag retry and metadata refresh. Keep Preload1b rollback available.
 
 ## Jobs2g (fa_rfid_segment_jobs >= 3)
 Firmware doc: OpenACE-Firmware docs/rfid-jobs2g.md (forward-referenced search).
-- Before each scan the driver sets `rfid_search_forward_max_mm`: 650 with a tool
-  loaded (the buffer trips at the splitter against the loaded strand), 600 with
-  nothing loaded. `ACE_SCAN_RFID ... FORWARD_MAX=0..650` overrides it.
+- Before each scan the driver sets `rfid_search_forward_max_mm`. Nothing loaded:
+  600 (the RDM watch below stops it at the sensor). A tool loaded on another slot:
+  only a slot the driver parked itself (sensor-verified unload, tip
+  `rdm_overshoot_length` behind the sensor) advances, at most
+  `rfid_scan_forward_loaded_mm` ([ace], default 0); a slot whose tip position is
+  unknown gets a stationary read. The buffer trip at the splitter is not a
+  reliable stop: on 2026-12-06 two scans of slot 2 pushed into the loaded strand,
+  ended "foreign motion" (reason 3) and left the tip 225 and 332 mm forward.
+  An uncertain result sets the slot's park_state to unknown.
+  `ACE_SCAN_RFID ... FORWARD_MAX=0..650` overrides it.
 - Nothing loaded: while the batch runs the driver samples the sensor after the
   splitter (RDM) every 20 ms and sends `{"forward_stop":1,"host_idle":1}` once per
   rising edge. Each slot session pushes until that sensor, then returns to its park.

@@ -20,6 +20,8 @@ from .version import get_driver_version
 from .filament_library import LibraryError, apply_profile, hex_to_rgb
 from .config import (
     ACE_INSTANCES,
+    SLOT_PARK_STATE_PARKED,
+    SLOT_PARK_STATE_UNKNOWN,
     INSTANCE_MANAGERS,
     SENSOR_TOOLHEAD,
     SENSOR_RDM,
@@ -1763,6 +1765,7 @@ def _rfid_slot_result(ace, scan_id, slot):
                 f"ACE[{ace.instance_num}]: slot {slot}: ingresso scoperto dietro il park, "
                 f"retromarcia fermata e filamento riportato al park")
         if r.get("position_uncertain"):
+            ace.set_slot_park_state(slot, SLOT_PARK_STATE_UNKNOWN)   # no forward search until it is parked again
             ace.gcode.respond_info(
                 f"ACE[{ace.instance_num}]: slot {slot}: posizione del filamento incerta dopo la "
                 f"scansione RFID (reason={r.get('reason')}). Ritira e reinserisci il filamento.")
@@ -1944,6 +1947,28 @@ def _rfid_jobs_monitor(ace, response, watch_rdm=False):
     reactor.register_timer(poll, reactor.monotonic() + 1.)
 
 
+def _rfid_forward_max(ace, request, mask):
+    """Forward search limit before a scan (SV08, OpenACE R5).
+
+    Nothing loaded: 600 mm, the RDM watch stops the tip at the sensor.
+    A tool loaded on another slot: the tip would end against the loaded
+    strand in the splitter, and the firmware's buffer stop there is not
+    reliable (2026-12-06: two scans of slot 2 ended "foreign motion" and left
+    the tip 225 and 332 mm forward). So only a slot parked by the driver (tip
+    rdm_overshoot_length behind the sensor) advances, at most
+    rfid_scan_forward_loaded_mm; a slot whose tip position is unknown gets a
+    stationary read."""
+    if not mask:
+        return 600
+    slots = [request["index"]] if "index" in request else [s for s in range(4) if not mask & (1 << s)]
+    parked = bool(slots) and all(ace.slot_park_state[s] == SLOT_PARK_STATE_PARKED for s in slots)
+    fwd = int(ace.rfid_scan_forward_loaded_mm) if parked else 0
+    ace.gcode.respond_info(
+        f"ACE[{ace.instance_num}] RFID: un altro slot è caricato, spinta in avanti max {fwd} mm "
+        + ("(slot parcheggiato)" if parked else "(posizione della punta non nota: lettura da fermo)"))
+    return fwd
+
+
 def cmd_ACE_SCAN_RFID(gcmd):
     """Request a bounded firmware RFID job. SLOT=0..3 or ALL=1."""
     ace = _rfid_jobs_instance(gcmd)
@@ -2017,8 +2042,7 @@ def cmd_ACE_SCAN_RFID(gcmd):
 
     forward = _rfid_segment_jobs(ace, 3)
     if forward:
-        # loaded tool: the buffer trips at the splitter; nothing loaded: the RDM watch stops it
-        fwd = forward_max if forward_max is not None else (650 if mask else 600)
+        fwd = forward_max if forward_max is not None else _rfid_forward_max(ace, request, mask)
         config = {"host_idle": 1, "rfid_search_forward_max_mm": fwd}
         if step is not None:
             config["rfid_search_step_mm"] = step  # volatile in firmware: stays until the ACE resets

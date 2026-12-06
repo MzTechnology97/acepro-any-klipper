@@ -222,6 +222,10 @@ def read_ace_config(config):
     # Extra retraction (mm) after the RDM sensor clears during unload (safety
     # margin past the splitter exit). Only used when an RDM sensor is present.
     ace_config["rdm_overshoot_length"] = config.getfloat("rdm_overshoot_length", 50.0)
+    # RFID scan with a tool loaded on another slot: how far a slot parked by the
+    # driver may advance before its tip reaches the splitter (0 = stationary read)
+    ace_config["rfid_scan_forward_loaded_mm"] = config.getint(
+        "rfid_scan_forward_loaded_mm", 0, minval=0, maxval=650)
     ace_config["toolhead_retraction_speed"] = config.getint("toolhead_retraction_speed", 10)
     ace_config["toolhead_retraction_length"] = config.getint("toolhead_retraction_length", 40)
     ace_config["toolhead_full_purge_length"] = config.getint("toolhead_full_purge_length", 22)

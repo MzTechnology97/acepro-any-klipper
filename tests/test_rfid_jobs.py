@@ -281,13 +281,27 @@ class RfidJobs2gTests(unittest.TestCase):
         commands.cmd_ACE_SCAN_RFID(self.gcmd(SLOT=1, STEP=25))
         self.assertEqual(self.ace.send_request.call_args.args[0][1]["rfid_search_step_mm"], 25)
 
-    def test_loaded_uses_650_and_no_watch(self):
+    def test_loaded_forward_only_from_a_known_park(self):
+        """Tool loaded on slot 2: a parked slot advances rfid_scan_forward_loaded_mm,
+        a slot with an unknown tip position or ALL with one unknown slot does not."""
         self._ready()
+        self.ace.rfid_scan_forward_loaded_mm = 40
+        self.ace.slot_park_state = ["parked", "unknown", "loaded", "parked"]
         self.manager.state.get.side_effect = lambda key, default: 2 if key == "ace_current_index" else default
-        with patch.object(commands, "get_instance_from_tool", return_value=0),                 patch.object(commands, "get_local_slot", return_value=2):
+        with patch.object(commands, "get_instance_from_tool", return_value=0), \
+                patch.object(commands, "get_local_slot", return_value=2):
+            for params, fwd in (({"SLOT": 0}, 40), ({"SLOT": 1}, 0), ({"SLOT": 2}, 0), ({"ALL": 1}, 0)):
+                commands.cmd_ACE_SCAN_RFID(self.gcmd(**params))
+                self.assertEqual(self.ace.send_request.call_args.args[0][1]["rfid_search_forward_max_mm"], fwd, params)
+            self.ace.slot_park_state[1] = "parked"
             commands.cmd_ACE_SCAN_RFID(self.gcmd(ALL=1))
-        cfg, cb = self.ace.send_request.call_args.args
-        self.assertEqual(cfg[1]["rfid_search_forward_max_mm"], 650)
+            self.assertEqual(self.ace.send_request.call_args.args[0][1]["rfid_search_forward_max_mm"], 40)
+
+    def test_uncertain_result_forgets_the_park(self):
+        self.ace._rfid_slot_results = None
+        commands._rfid_slot_result(self.ace, 7, 2)
+        self.ace.send_request.call_args.args[1](dict(code=0, result=dict(scan_id=7, slot=2, position_uncertain=True)))
+        self.ace.set_slot_park_state.assert_called_once_with(2, "unknown")
 
     def test_rdm_watch_stops_once_per_edge(self):
         self._ready()
