@@ -42,7 +42,10 @@ Firmware doc: OpenACE-Firmware docs/rfid-jobs2g.md (forward-referenced search).
   unknown gets a stationary read. The buffer trip at the splitter is not a
   reliable stop: on 2026-12-06 two scans of slot 2 pushed into the loaded strand,
   ended "foreign motion" (reason 3) and left the tip 225 and 332 mm forward.
-  An uncertain result sets the slot's park_state to unknown.
+  An uncertain result sets the slot's park_state to unknown. Once the firmware
+  announces `fa_rfid_trip_stop` (a buffer trip ends the leg as a stop with the
+  exact return), the forward max is 650 again with a tool loaded, unknown tip
+  included: the trip at the splitter is the reference, as designed.
   `ACE_SCAN_RFID ... FORWARD_MAX=0..650` overrides it.
 - Nothing loaded: while the batch runs the driver samples the sensor after the
   splitter (RDM) every 20 ms and sends `{"forward_stop":1,"host_idle":1}` once per

@@ -296,6 +296,10 @@ class RfidJobs2gTests(unittest.TestCase):
             self.ace.slot_park_state[1] = "parked"
             commands.cmd_ACE_SCAN_RFID(self.gcmd(ALL=1))
             self.assertEqual(self.ace.send_request.call_args.args[0][1]["rfid_search_forward_max_mm"], 40)
+            # firmware with a reliable buffer stop: the trip is the reference again, unknown tip included
+            self.ace.serial_mgr.device_info["fa_rfid_trip_stop"] = 1
+            commands.cmd_ACE_SCAN_RFID(self.gcmd(SLOT=1))
+            self.assertEqual(self.ace.send_request.call_args.args[0][1]["rfid_search_forward_max_mm"], 650)
 
     def test_uncertain_result_forgets_the_park(self):
         self.ace._rfid_slot_results = None

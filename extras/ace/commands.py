@@ -1954,12 +1954,18 @@ def _rfid_forward_max(ace, request, mask):
     A tool loaded on another slot: the tip would end against the loaded
     strand in the splitter, and the firmware's buffer stop there is not
     reliable (2026-12-06: two scans of slot 2 ended "foreign motion" and left
-    the tip 225 and 332 mm forward). So only a slot parked by the driver (tip
+    the tip 225 and 332 mm forward). Until the firmware announces the fix
+    (get_info fa_rfid_trip_stop) only a slot parked by the driver (tip
     rdm_overshoot_length behind the sensor) advances, at most
     rfid_scan_forward_loaded_mm; a slot whose tip position is unknown gets a
     stationary read."""
     if not mask:
         return 600
+    info = getattr(ace.serial_mgr, "device_info", None) or {}
+    if info.get("fa_rfid_trip_stop"):
+        # firmware ends a buffer trip as a stop with the exact return: the trip at
+        # the splitter is the reference, also for a tip whose position is unknown
+        return 650
     slots = [request["index"]] if "index" in request else [s for s in range(4) if not mask & (1 << s)]
     parked = bool(slots) and all(ace.slot_park_state[s] == SLOT_PARK_STATE_PARKED for s in slots)
     fwd = int(ace.rfid_scan_forward_loaded_mm) if parked else 0
