@@ -210,6 +210,7 @@ class AceInstance:
         self._dryer_duration = 0
         self._pending_rfid_queries = set()  # Track slots with in-flight RFID queries
         self._rfid_state_seen = {}  # slot -> rfid state of the last status this session
+        self._profile_kept_loaded = set()  # emptied loaded slots whose profile waits for a new spool
         self._rfid_recheck_slots = set()  # inserted spools waiting for a tag re-query
         self._rfid_lease_sent = None  # Jobs2 host_idle lease: last value sent
         self.reactor.register_timer(self._rfid_lease_tick, self.reactor.NOW)
@@ -591,6 +592,21 @@ class AceInstance:
 
     RFID_FIELDS = ("sku", "brand", "icon_type", "extruder_temp", "hotbed_temp", "diameter",
                    "total", "filament_length_m", "spool_weight_g", "current", "uid")
+
+    PROFILE_FIELDS = ("filament_id", "source", "name", "custom_name", "orca_filament_id")
+
+    def _has_profile(self, idx):
+        inv = self.inventory[idx]
+        return bool((inv.get("material") or "").strip() or inv.get("temp")
+                    or any(inv.get("color") or []) or inv.get("filament_id") or inv.get("rfid"))
+
+    def _clear_profile(self, idx):
+        """Slot emptied: drop the whole profile (tag fields included)."""
+        self._clear_rfid_fields(idx)
+        inv = self.inventory[idx]
+        for key in self.PROFILE_FIELDS:
+            inv.pop(key, None)
+        inv.update(material="", color=[0, 0, 0], temp=0)
 
     def _clear_rfid_fields(self, idx):
         """Drop the tag fields of a slot; material/color/temp stay for print continuity."""
@@ -2654,6 +2670,11 @@ class AceInstance:
                         if (old_status == AceSlotStateMachineState.EMPTY.value
                                 and new_status != AceSlotStateMachineState.EMPTY.value):
                             self._note_preload_start(idx)
+                            # the profile kept for the loaded tool's runout belongs to the old spool
+                            if idx in self._profile_kept_loaded:
+                                self._profile_kept_loaded.discard(idx)
+                                self._clear_profile(idx)
+                                updated_material, updated_color, updated_temp = "", [0, 0, 0], 0
                             # a spool was inserted: endless spool may use it again
                             try:
                                 self.manager.endless_spool.clear_unusable(self.tool_offset + idx)
@@ -2742,9 +2763,19 @@ class AceInstance:
                             self.inventory[idx].pop(key, None)
                         self._pending_rfid_queries.discard(idx)
 
-                        # SV08 local patch: keep material/color/temp when a slot goes empty.
-                        # The ACE briefly reports empty after an unload, and a refilled slot
-                        # (endless spool) usually holds the same material - upstream cleared it.
+                        # SV08: a removed spool takes its profile with it; the slot stays without
+                        # one until a tagged spool brings its own. The loaded tool keeps it for
+                        # endless spool (runout match) and loses it when a spool is inserted.
+                        if old_status != new_status:
+                            loaded = (self.manager is not None and self.manager.state.get(
+                                "ace_current_index", -1) == self.tool_offset + idx)
+                            if loaded:
+                                self._profile_kept_loaded.add(idx)
+                            elif self._has_profile(idx):
+                                self._clear_profile(idx)
+                                updated_material, updated_color, updated_temp = "", [0, 0, 0], 0
+                                self.gcode.respond_info(
+                                    f"ACE[{self.instance_num}]: Slot {idx} empty: profile removed")
 
                         # Authoritative check: if this slot is recorded as the
                         # active/loaded tool (ace_current_index) but the ACE
