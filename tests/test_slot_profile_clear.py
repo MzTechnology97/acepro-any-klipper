@@ -55,5 +55,16 @@ class SlotProfileClearTests(unittest.TestCase):
         self.assertEqual(ace._profile_kept_loaded, set())
 
 
+class PreloadParkBlameTests(unittest.TestCase):
+    def test_new_insertion_records_the_rdm_state_afresh(self):
+        ace = Mock(_preload_rdm_before={1: False})   # left by an earlier insertion
+        ace._preload_rdm_state.return_value = True    # another slot's tip is at the RDM now
+        AceInstance._note_preload_start(ace, 1)
+        ace._preload_park_slots = set()
+        AceInstance._schedule_preload_park(ace, 1)
+        self.assertEqual(ace._preload_park_slots, set())   # not blamed, nothing scheduled
+        ace.reactor.register_timer.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1973,7 +1973,9 @@ class AceInstance:
             return False
 
     def _note_preload_start(self, slot):
-        self._preload_rdm_before.setdefault(slot, self._preload_rdm_state())
+        # every insertion records afresh: a value left by an earlier insertion (never parked)
+        # once blamed this slot for another slot's tip at the RDM sensor
+        self._preload_rdm_before[slot] = self._preload_rdm_state()
 
     def _schedule_preload_park(self, slot):
         if slot in self._preload_park_slots:
