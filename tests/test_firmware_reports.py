@@ -140,6 +140,7 @@ class TestRuntimeKeys(unittest.TestCase):
         self.assertNotIn("rfid_spi_speed", runtime_keys({"fa_rfid_listen": 3}))   # pre-sweep build
         self.assertNotIn("rfid_spi_speed", runtime_keys({}))
         self.assertEqual(runtime_keys({"fa_rfid_listen": 15})["rfid_spi_speed"], (20, 0, 0, 6))
+        self.assertIn("rfid_spi_speed", runtime_keys({"fa_rfid_spi_steps": 7}))   # uidmove build
 
 
 class TestApplyAtConnect(unittest.TestCase):

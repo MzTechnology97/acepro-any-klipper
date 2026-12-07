@@ -168,6 +168,27 @@ class RfidJobsTests(unittest.TestCase):
         self.ace.send_request.assert_not_called()
 
 
+class RfidUidMoveTests(unittest.TestCase):
+    """OpenACE uidmove: a tag read on a new slot leaves no copy on the old slot."""
+    def test_uid_read_on_new_slot_clears_old_slot(self):
+        from ace.instance import AceInstance
+        from ace.config import RFID_STATE_IDENTIFIED
+        ace = Mock(instance_num=0, SLOT_COUNT=4, MATERIAL_TEMPS={}, DEFAULT_TEMP=200,
+                   ace_config={}, RFID_FIELDS=AceInstance.RFID_FIELDS)
+        ace._clear_rfid_fields.side_effect = lambda i: AceInstance._clear_rfid_fields(ace, i)
+        ace._pending_rfid_queries = {0, 2}
+        ace.inventory = {i: {"status": "ready"} for i in range(4)}
+        ace.inventory[0].update(material="PLA", color=[9, 9, 9], rfid=True, source="rfid",
+                                sku="A00-K0", uid="04AABBCC", total=330)
+        AceInstance._handle_rfid_info_response(ace, 2, {"code": 0, "result": {
+            "rfid": RFID_STATE_IDENTIFIED, "type": "PLA", "sku": "A00-K0", "uid": "04AABBCC"}})
+        self.assertEqual(ace.inventory[2]["uid"], "04AABBCC")
+        self.assertEqual(ace.inventory[0], {"status": "ready", "material": "PLA",
+                                            "color": [9, 9, 9], "rfid": False,
+                                            "source": "library"})
+        self.assertEqual(ace._pending_rfid_queries, set())
+
+
 class RfidJobs2Tests(RfidJobsTests):
     """Jobs2c: host_idle lease, per-slot results, one refresh per batch."""
     def setUp(self):

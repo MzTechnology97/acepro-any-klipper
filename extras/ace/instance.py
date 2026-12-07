@@ -209,6 +209,7 @@ class AceInstance:
         self._dryer_temperature = 0
         self._dryer_duration = 0
         self._pending_rfid_queries = set()  # Track slots with in-flight RFID queries
+        self._rfid_state_seen = {}  # slot -> rfid state of the last status this session
         self._rfid_recheck_slots = set()  # inserted spools waiting for a tag re-query
         self._rfid_lease_sent = None  # Jobs2 host_idle lease: last value sent
         self.reactor.register_timer(self._rfid_lease_tick, self.reactor.NOW)
@@ -588,6 +589,19 @@ class AceInstance:
         request = self.protocol.build_get_info_request()
         self.send_high_prio_request(request, self.serial_mgr.handle_info_response)
 
+    RFID_FIELDS = ("sku", "brand", "icon_type", "extruder_temp", "hotbed_temp", "diameter",
+                   "total", "filament_length_m", "spool_weight_g", "current", "uid")
+
+    def _clear_rfid_fields(self, idx):
+        """Drop the tag fields of a slot; material/color/temp stay for print continuity."""
+        inv = self.inventory[idx]
+        for key in self.RFID_FIELDS:
+            inv.pop(key, None)
+        inv["rfid"] = False
+        if inv.get("source") == "rfid":   # the kept profile now describes an untagged spool
+            inv["source"] = "library"
+        self._pending_rfid_queries.discard(idx)
+
     def _handle_rfid_info_response(self, slot_idx, response):
         """Apply a get_filament_info response to the local inventory."""
         self._pending_rfid_queries.discard(slot_idx)
@@ -701,11 +715,19 @@ class AceInstance:
                 if current is not None:
                     inv["current"] = current
                 # OpenACE stage C: real tag length/weight (stock total=330 is a constant)
-                for key in ("filament_length_m", "spool_weight_g"):
+                for key in ("filament_length_m", "spool_weight_g", "uid"):
                     if result.get(key):
                         inv[key] = result[key]
                     else:
                         inv.pop(key, None)
+                # OpenACE uidmove: a tag read on this slot is no longer on any other slot
+                # (the firmware cleared the old record, event 69)
+                uid = inv.get("uid")
+                for other in range(self.SLOT_COUNT):
+                    if uid and other != slot_idx and self.inventory[other].get("uid") == uid:
+                        self._clear_rfid_fields(other)
+                        self.gcode.respond_info(f"ACE[{self.instance_num}]: tag {uid} moved from "
+                                                f"slot {other} to slot {slot_idx}: slot {other} tag data cleared")
 
                 # The library profile of this SKU wins over the tag's own fields
                 # (a Bambu tag often arrives with only its SKU).
@@ -2742,6 +2764,8 @@ class AceInstance:
                     # Handle RFID tag detection - only query get_filament_info, don't use status metadata
                     elif new_status == AceSlotStateMachineState.READY.value:
                         rfid_state = slot.get("rfid")
+                        prev_rfid_state = self._rfid_state_seen.get(idx)
+                        self._rfid_state_seen[idx] = rfid_state
 
                         # When RFID sync enabled: only use data from get_filament_info callback
                         # Don't read material/color/sku from get_status - it may be stale
@@ -2763,6 +2787,18 @@ class AceInstance:
                                 # RFID already detected - keep existing data
                                 if updated_rfid is None:
                                     updated_rfid = saved_rfid
+                        elif (self.rfid_inventory_sync_enabled and rfid_state == RFID_STATE_NO_INFO
+                              and saved_rfid and old_status == AceSlotStateMachineState.READY.value
+                              and prev_rfid_state == RFID_STATE_IDENTIFIED):
+                            # OpenACE uidmove: the firmware cleared this slot's record (its tag was
+                            # read on another slot, event 69): drop the stale tag data. Only on a
+                            # 2 -> 0 seen this session, so a reconnect that reports 0 keeps the data.
+                            self._clear_rfid_fields(idx)
+                            updated_rfid = False
+                            inventory_changed = True
+                            self.gcode.respond_info(
+                                f"ACE[{self.instance_num}]: Slot {idx} tag record cleared by the ACE "
+                                f"(tag moved to another slot): tag data dropped")
                         else:
                             # RFID sync disabled or no RFID: keep inventory as source of truth
                             if updated_rfid is None:

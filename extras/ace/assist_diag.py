@@ -63,6 +63,7 @@ EVENT_NAMES = {
     # Jobs2: count = scan_id, aux = slot, remaining = forward pulses, saved = net pulses
     57: "rfid_scan_begin", 58: "rfid_scan_end",
     59: "rfid_input_drop", 60: "rfid_read_outcome", 62: "rfid_selector_switch",
+    69: "rfid_uid_moved",   # uidmove: aux = new slot | old slot << 4, the old record is cleared
     52: "preload_initial_reverse_skipped",  # Preload1b, fa_preload_no_initial_reverse
 }
 HALL_DECISIONS = ("not evaluated", "no demand", "demand")
@@ -107,9 +108,10 @@ RUNTIME_KEYS = {
 RUNTIME_KEY_CAPS = {"host_stop_rewind_mm": "fa_host_stop_rewind",
                     "auto_preload_mode": "fa_auto_preload_mode",
                     "input_loss_rewind_mm": "fa_input_loss_rewind",
-                    # fa_rfid_listen bit 3 (sweep) = the reader build with key 20 steps 0..6.
-                    # shortcut: 3592468 also sets it with another step table; never flash it
-                    "rfid_spi_speed": ("fa_rfid_listen", 8)}
+                    # fa_rfid_spi_steps (uidmove and later); the safe build 59e11763 has only
+                    # fa_rfid_listen bit 3. shortcut: 3592468 also sets that bit with another
+                    # step table; never flash it
+                    "rfid_spi_speed": ("fa_rfid_spi_steps", ("fa_rfid_listen", 8))}
 # auto_preload_mode values a firmware only has with this capability
 PRELOAD_MODE_CAPS = {3: "fa_preload_insert_only"}
 # preloadmode1a runtime_config preload_hold_reason
@@ -122,6 +124,9 @@ def runtime_keys(device_info):
     info = device_info or {}
 
     def has(cap):
+        """A name, a (name, bit mask), or a tuple of those (any of them)."""
+        if isinstance(cap, tuple) and not (len(cap) == 2 and isinstance(cap[1], int)):
+            return any(has(c) for c in cap)
         name, mask = cap if isinstance(cap, tuple) else (cap, None)
         value = info.get(name)
         return bool(value) if mask is None else isinstance(value, int) and bool(value & mask)
