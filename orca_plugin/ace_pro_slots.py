@@ -910,12 +910,18 @@ PANEL_HTML = r"""
     if (b.unit < 0) return s.text.external;
     return (s.units.length > 1 ? "ACE" + (b.unit + 1) + "·" : "Slot ") + (b.local + 1);
   }
+  function pickTarget() {
+    // the selected filament; with none selected, the first one without a slot (or the only one)
+    if (sel !== null) return sel;
+    var next = s.filaments.findIndex(function (f, i) { return s.map[i] == null; });
+    return next >= 0 ? next : (s.filaments.length === 1 ? 0 : null);
+  }
   function bay(b) {
     var tags = Object.keys(s.map).filter(function (k) { return s.map[k] === b.tool; }).map(function (k) {
       var f = s.filaments[k] || {};
       return '<span class="tag" style="background:' + esc(f.color) + ';color:' + (light(f.color) ? "#000" : "#fff") + '">T' + (+k + 1) + '</span>';
     }).join("");
-    var loaded = b.ready && b.material, cls = "bay" + (loaded ? "" : " empty") + (loaded && sel !== null ? " pickable" : "") + (b.tool === s.current ? " active" : "");
+    var loaded = b.ready && b.material, cls = "bay" + (loaded ? "" : " empty") + (loaded && pickTarget() !== null ? " pickable" : "") + (b.tool === s.current ? " active" : "");
     return '<div class="' + cls + '" data-tool="' + b.tool + '" title="' + esc(b.name) + (b.tool === s.current ? " · " + esc(s.text.in_use) : "") +
       (loaded && b.remaining != null ? " · " + Math.round(b.remaining) + "% " + esc(s.text.left) : "") + '">' +
       '<div class="tags">' + tags + '</div>' + spool(b.color, !loaded, loaded ? b.remaining : null) +
@@ -957,10 +963,11 @@ PANEL_HTML = r"""
     });
     Array.prototype.forEach.call(units.querySelectorAll(".bay"), function (el) {
       el.addEventListener("click", function () {
-        if (sel === null || el.classList.contains("empty")) return;
-        s.map[sel] = +el.getAttribute("data-tool");
+        var target = pickTarget();
+        if (target === null || el.classList.contains("empty")) return;
+        s.map[target] = +el.getAttribute("data-tool");
         var next = s.filaments.findIndex(function (f, i) { return s.map[i] == null; });
-        sel = next < 0 ? null : next; send();
+        sel = next < 0 ? null : next; render(); send();
       });
     });
     var done = s.filaments.filter(function (f, i) { return s.map[i] != null; }).length;
