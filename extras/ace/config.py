@@ -481,6 +481,15 @@ def get_instance_from_tool(tool_index):
     return -1
 
 
+def slot_label(tool):
+    """User-facing name of a global tool: 'Slot N' (1-based), 'ACE k Slot N' past the first ACE."""
+    inst = get_instance_from_tool(tool)
+    slot = get_local_slot(tool, inst) if inst >= 0 else -1
+    if slot < 0:
+        return f"T{tool}"
+    return f"Slot {slot + 1}" if inst == 0 else f"ACE {inst + 1} Slot {slot + 1}"
+
+
 def get_local_slot(tool_index, instance_num):
     """
     Get local slot (0-3) for a tool index on a given instance.

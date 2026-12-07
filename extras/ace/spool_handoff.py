@@ -22,7 +22,7 @@ back and the normal runout path stays in charge.
 
 import logging
 
-from .config import SENSOR_RDM, SENSOR_TOOLHEAD, get_ace_instance_and_slot_for_tool
+from .config import SENSOR_RDM, SENSOR_TOOLHEAD, get_ace_instance_and_slot_for_tool, slot_label
 from .intake_gated import PATHS_SHARED
 
 TICK_S = 0.4
@@ -90,7 +90,7 @@ class SpoolHandoff:
         except Exception:
             return False
         self._suspend = {"tool": tool, "inst": inst, "slot": slot, "e0": e0, "prev": prev}
-        self._set_pin(0, f"ACE: T{tool}'s spool ended at the ACE input - {self.suspend_pin}"
+        self._set_pin(0, f"ACE: {slot_label(tool)}'s spool ended at the ACE input - {self.suspend_pin}"
                          f" off until the next spool reaches the external sensor")
         self._suspend_timer = self.reactor.register_timer(
             self._suspend_tick, self.reactor.monotonic() + TICK_S)
@@ -137,7 +137,7 @@ class SpoolHandoff:
             return self.reactor.NEVER
         presence = (getattr(s["inst"], "_info", None) or {}).get("input_presence")
         if isinstance(presence, list) and s["slot"] < len(presence) and presence[s["slot"]] == 1:
-            self.resume_pin(f"T{s['tool']} reads filament at the ACE input again")
+            self.resume_pin(f"{slot_label(s['tool'])} reads filament at the ACE input again")
             return self.reactor.NEVER
         try:
             used = self._extruded() - s["e0"]
@@ -190,7 +190,7 @@ class SpoolHandoff:
             "rdm_to_toolhead": self.rdm_to_toolhead,
         }
         self.gcode.respond_info(
-            f"ACE: T{from_tool} ran out at the external sensor - queueing T{to_tool}"
+            f"ACE: {slot_label(from_tool)} ran out at the external sensor - queueing {slot_label(to_tool)}"
             f" behind it, no tool change")
         # the timer watches the toolhead sensor from now on; the feed runs apart
         self._timer = self.reactor.register_timer(self._tick, self.reactor.NOW)
@@ -242,7 +242,7 @@ class SpoolHandoff:
                     raise RuntimeError(
                         f"it did not reach the external sensor in {attempts} attempts")
                 self.gcode.respond_info(
-                    f"ACE: T{h['to']} did not reach the external sensor (attempt"
+                    f"ACE: {slot_label(h['to'])} did not reach the external sensor (attempt"
                     f" {attempt}/{attempts}) - pulling back {back:g} mm and pushing again")
                 inst.wait_ready()
                 inst._retract(slot, back, inst.retract_speed)
@@ -252,15 +252,15 @@ class SpoolHandoff:
             inst._enable_feed_assist(slot)
         except Exception as e:
             if self.active is h:
-                self.abort(f"T{h['to']} could not be queued behind T{h['from']}: {e}",
+                self.abort(f"{slot_label(h['to'])} could not be queued behind {slot_label(h['from'])}: {e}",
                            retract_new=True)
             return
         if self.active is not h:
             return
         h["phase"] = "assist"
         self.gcode.respond_info(
-            f"ACE: T{h['to']} pushed against T{h['from']}'s tail (feed assist)")
-        self.resume_pin(f"T{h['to']} reached the external sensor")
+            f"ACE: {slot_label(h['to'])} pushed against {slot_label(h['from'])}'s tail (feed assist)")
+        self.resume_pin(f"{slot_label(h['to'])} reached the external sensor")
 
     def _tick(self, eventtime):
         h = self.active
@@ -281,7 +281,7 @@ class SpoolHandoff:
 
         if h["phase"] == "feed":
             if not at_toolhead:
-                self.abort(f"no filament at the toolhead while T{h['to']} was still"
+                self.abort(f"no filament at the toolhead while {slot_label(h['to'])} was still"
                            f" being fed (attempt {h['attempt']}/{h['attempts']})",
                            retract_new=True, pause=True)
                 return self.reactor.NEVER
@@ -291,7 +291,7 @@ class SpoolHandoff:
 
         step = joint_step(h, tail, at_toolhead)
         if step == "lost":
-            self.abort(f"T{h['to']} did not reach the toolhead sensor within"
+            self.abort(f"{slot_label(h['to'])} did not reach the toolhead sensor within"
                        f" {MAX_TOOLHEAD_GAP_MM:g} mm", retract_new=True, pause=True)
             return self.reactor.NEVER
         if step == "done":
@@ -328,10 +328,10 @@ class SpoolHandoff:
         except Exception as e:
             logging.info(f"ACE: handoff could not sync _ACE_STATE: {e}")
         self.gcode.respond_info(
-            f"ACE: Spool handoff done - printing on with T{to}, T{frm} is empty")
+            f"ACE: Spool handoff done - printing on with {slot_label(to)}, {slot_label(frm)} is empty")
         mgr.endless_spool.notify(
             "runout_swap", "ACE runout handoff",
-            f"T{frm} ran out, T{to} was queued behind it - printing on")
+            f"{slot_label(frm)} ran out, {slot_label(to)} was queued behind it - printing on")
 
     def abort(self, reason, retract_new=False, pause=False):
         """Stop the handoff. retract_new pulls the new spool back to its park;
@@ -375,7 +375,7 @@ class SpoolHandoff:
                         h["slot"],
                         length=h["rdm_to_toolhead"] + inst.parkposition_to_rdm_length + 100)
                 except Exception as e:
-                    self.gcode.respond_info(f"ACE: pulling T{h['to']} back failed: {e}")
+                    self.gcode.respond_info(f"ACE: pulling {slot_label(h['to'])} back failed: {e}")
 
         self.reactor.register_callback(later)
 

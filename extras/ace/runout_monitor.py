@@ -46,6 +46,7 @@ from .config import (
     get_instance_from_tool,
     get_local_slot,
     get_tool_base,
+    slot_label,
     ACE_INSTANCES,
 )
 
@@ -222,7 +223,7 @@ class RunoutMonitor:
             return False
         self._stuck_reported = True
         self.gcode.respond_info(
-            f"ACE: toolhead sensor still reads filament {used:.0f} mm after T{tool}'s"
+            f"ACE: toolhead sensor still reads filament {used:.0f} mm after {slot_label(tool)}'s"
             f" spool end passed the external sensor ({path:.0f} mm path) - the sensor"
             f" is stuck, pausing")
         self._queue_event("sensor_stuck", tool)
@@ -235,7 +236,7 @@ class RunoutMonitor:
             self.gcode.run_script_from_command(
                 'RESPOND TYPE=command MSG="action:prompt_begin Toolhead Sensor Stuck"')
             self.gcode.run_script_from_command(
-                f'RESPOND TYPE=command MSG="action:prompt_text T{tool_index} ran out but the'
+                f'RESPOND TYPE=command MSG="action:prompt_text {slot_label(tool_index)} ran out but the'
                 f' toolhead filament sensor still reads filament. Free the sensor lever,'
                 f' load a spool, then resume."')
             self.gcode.run_script_from_command(
@@ -248,7 +249,7 @@ class RunoutMonitor:
         notify = getattr(self.endless_spool, "notify", None)
         if callable(notify):
             notify("runout", "ACE runout",
-                   f"Print paused: T{tool_index} ran out but the toolhead sensor is stuck")
+                   f"Print paused: {slot_label(tool_index)} ran out but the toolhead sensor is stuck")
 
     def _check_spool_handoff(self, tool):
         """External sensor present -> absent while printing: the spool's tail
@@ -302,7 +303,7 @@ class RunoutMonitor:
                 and "infill" not in self._sd_feature):
             self._runout_defer = (tool, self._extruder_pos())
             self.gcode.respond_info(
-                f"ACE: T{tool} ran out - swapping at the next infill"
+                f"ACE: {slot_label(tool)} ran out - swapping at the next infill"
                 f" (at most {RUNOUT_INFILL_DEFER_MM:g} mm from now)")
             return
         self._queue_event("runout", tool)
@@ -310,7 +311,7 @@ class RunoutMonitor:
     def _fire_deferred_runout(self, reason):
         tool = self._runout_defer[0]
         self._runout_defer = None
-        self.gcode.respond_info(f"ACE: T{tool} runout swap now ({reason})")
+        self.gcode.respond_info(f"ACE: {slot_label(tool)} runout swap now ({reason})")
         self._queue_event("runout", tool)
 
     def start_monitoring(self):
@@ -460,12 +461,12 @@ class RunoutMonitor:
                 self.set_detection_active(True)
                 self.gcode.respond_info(
                     f"ACE: Runout detection ENABLED at print start "
-                    f"(sensor: True, tool: T{current_tool})"
+                    f"(sensor: True, tool: {slot_label(current_tool)})"
                 )
             else:
                 self.gcode.respond_info(
                     f"ACE: Runout detection WAITING at print start "
-                    f"(sensor: False, tool: T{current_tool})"
+                    f"(sensor: False, tool: {slot_label(current_tool)})"
                 )
 
             # Sync macro state
@@ -483,7 +484,7 @@ class RunoutMonitor:
         if self.monitor_debug_counter >= 1200 * 15:
             self.monitor_debug_counter = 0
             self.gcode.respond_info(
-                f"ACE: Monitor - Tool: T{current_tool}, "
+                f"ACE: Monitor - Tool: {slot_label(current_tool)}, "
                 f"Printing: {is_printing} ({raw_print_state}), "
                 f"Prev sensor: {self.prev_toolhead_sensor_state}, "
                 f"Current sensor: {current_sensor_state}, "
@@ -513,7 +514,7 @@ class RunoutMonitor:
 
                 self.gcode.respond_info(
                     f"ACE: Autorecovery: Auto-recovery attempted - detection re-enabled "
-                    f"(sensor: {current_sensor_state}, tool: T{current_tool})"
+                    f"(sensor: {current_sensor_state}, tool: {slot_label(current_tool)})"
                 )
 
         # Early exit if detection disabled or toolchange in progress
@@ -574,7 +575,7 @@ class RunoutMonitor:
                 self.gcode.respond_info(
                     f"ACE: Monitoring baseline established. "
                     f"Sensor: {'present' if current_sensor_state else 'absent'}, "
-                    f"Tool: T{current_tool}, State: {filament_pos}"
+                    f"Tool: {slot_label(current_tool)}, State: {filament_pos}"
                 )
 
                 # If sensor has filament and we're printing, enable detection immediately
@@ -610,7 +611,7 @@ class RunoutMonitor:
                 if current_sensor_state or tool != current_tool:
                     self._runout_defer = None
                     self.gcode.respond_info(
-                        f"ACE: T{tool} reads filament again - runout cancelled")
+                        f"ACE: {slot_label(tool)} reads filament again - runout cancelled")
                 elif self._extruder_pos() - start >= RUNOUT_INFILL_DEFER_MM:
                     self._fire_deferred_runout(
                         f"no infill within {RUNOUT_INFILL_DEFER_MM:g} mm")
@@ -635,7 +636,7 @@ class RunoutMonitor:
                     return eventtime + 0.2
 
                 self.gcode.respond_info(
-                    f"ACE: Runout detected on T{current_tool} "
+                    f"ACE: Runout detected on {slot_label(current_tool)} "
                     f"(sensor: present → absent, confirmed after "
                     f"{self.runout_debounce_count} readings)"
                 )
@@ -720,7 +721,7 @@ class RunoutMonitor:
         """The queued pause and dialog for a resume with no filament."""
         self.gcode.respond_info(
             f"ACE: Print resumed but NO filament at the toolhead sensor "
-            f"(tool T{tool_index} recorded as loaded) - pausing to protect "
+            f"(tool {slot_label(tool_index)} recorded as loaded) - pausing to protect "
             f"the print"
         )
         try:
@@ -732,12 +733,12 @@ class RunoutMonitor:
             self.gcode.run_script_from_command(
                 f'RESPOND TYPE=command MSG="action:prompt_text '
                 f'The print resumed but the toolhead sensor sees no '
-                f'filament for T{tool_index}. Retry the load, or resume '
+                f'filament for {slot_label(tool_index)}. Retry the load, or resume '
                 f'again to continue anyway."'
             )
             self.gcode.run_script_from_command(
                 f'RESPOND TYPE=command MSG="action:prompt_button '
-                f'Retry T{tool_index}|ACE_CHANGE_TOOL TOOL={tool_index}|primary"'
+                f'Retry {slot_label(tool_index)}|ACE_CHANGE_TOOL TOOL={tool_index}|primary"'
             )
             self.gcode.run_script_from_command(
                 'RESPOND TYPE=command MSG="action:prompt_footer_button '
@@ -873,13 +874,13 @@ class RunoutMonitor:
         if self._assist_slot_empty(inst):
             if self._pt_suspect_since is not None:
                 self.gcode.respond_info(
-                    f"ACE: Not a tangle — T{current_tool} spool ran out at "
+                    f"ACE: Not a tangle — {slot_label(current_tool)} spool ran out at "
                     f"the ACE (slot empty). Print continues on the remaining "
                     f"filament; runout handling engages at the toolhead sensor."
                 )
             elif not self._pt_empty_notified:
                 self.gcode.respond_info(
-                    f"ACE: T{current_tool} spool ran out at the ACE (slot "
+                    f"ACE: {slot_label(current_tool)} spool ran out at the ACE (slot "
                     f"empty) — tangle detection suspended while the remaining "
                     f"filament prints out."
                 )
@@ -959,7 +960,7 @@ class RunoutMonitor:
                 return
             self._pt_suspect_since = eventtime
             self.gcode.respond_info(
-                f"ACE: Possible tangle on T{current_tool} (ACE pumping "
+                f"ACE: Possible tangle on {slot_label(current_tool)} (ACE pumping "
                 f"{current:.1f}s) — verifying for up to "
                 f"{self.tangle_verify_time:.0f}s. A spool runout reports the "
                 f"slot empty and resumes silently; a real tangle will pause."
@@ -1063,7 +1064,7 @@ class RunoutMonitor:
 
         try:
             self.gcode.respond_info(
-                f"ACE: Spool tangle detected on T{tool_index}! "
+                f"ACE: Spool tangle detected on {slot_label(tool_index)}! "
                 f"ACE pumping continuously without delivering filament. "
                 f"Pausing print."
             )
@@ -1075,7 +1076,7 @@ class RunoutMonitor:
             )
             self.gcode.run_script_from_command(
                 f'RESPOND TYPE=command MSG="action:prompt_text '
-                f'Spool tangle detected on T{tool_index}! '
+                f'Spool tangle detected on {slot_label(tool_index)}! '
                 f'ACE can\'t push filament. Check the spool, then resume."'
             )
             self.gcode.run_script_from_command(
@@ -1115,7 +1116,7 @@ class RunoutMonitor:
 
         color_str = f"RGB({color[0]},{color[1]},{color[2]})"
         prompt_text = (
-            f"Filament runout detected on Tool T{tool_index}! "
+            f"Filament runout detected on {slot_label(tool_index)}! "
             f"Please refill ACE {instance_num} Slot {local_slot} with {material} filament "
             f"(Color: {color_str})."
         )
@@ -1125,7 +1126,7 @@ class RunoutMonitor:
         )
 
         self.gcode.run_script_from_command(
-            f'RESPOND TYPE=command MSG="action:prompt_button Retry T{tool_index}|ACE_CHANGE_TOOL TOOL={tool_index}|primary"'
+            f'RESPOND TYPE=command MSG="action:prompt_button Retry {slot_label(tool_index)}|ACE_CHANGE_TOOL TOOL={tool_index}|primary"'
         )
 
         self.gcode.run_script_from_command(
@@ -1167,7 +1168,7 @@ class RunoutMonitor:
         Args:
             tool_index: Tool index where runout was detected
         """
-        self.gcode.respond_info(f"ACE: Runout detected on T{tool_index}")
+        self.gcode.respond_info(f"ACE: Runout detected on {slot_label(tool_index)}")
         self.runout_handling_in_progress = True
         self.prev_toolhead_sensor_state = None
         self._runout_false_count = 0
@@ -1220,25 +1221,25 @@ class RunoutMonitor:
             swap_allowed = not still_there
             if still_there:
                 self.gcode.respond_info(
-                    f"ACE: T{tool_index} left the toolhead sensor but its filament is still"
+                    f"ACE: {slot_label(tool_index)} left the toolhead sensor but its filament is still"
                     f" there (sensor or ACE slot reads it) - broken strand or sensor glitch."
                     f" No endless spool: check the filament path, then resume.")
             if intake:
                 if self.manager.slot_reads_empty(tool_index) is not True:
                     swap_allowed = False
                     self.gcode.respond_info(
-                        f"ACE: T{tool_index} stopped at the toolhead while its"
+                        f"ACE: {slot_label(tool_index)} stopped at the toolhead while its"
                         f" ACE slot still has filament - broken, tangled or"
                         f" stuck. No endless spool: free it, then Retry"
-                        f" T{tool_index}.")
+                        f" {slot_label(tool_index)}.")
                 try:
                     self.manager.park_after_runout(tool_index)
                 except Exception as e:
                     swap_allowed = False
                     self.gcode.respond_info(
-                        f"ACE: Pulling T{tool_index}'s old filament back"
+                        f"ACE: Pulling {slot_label(tool_index)}'s old filament back"
                         f" failed ({e}) - no endless spool; unload it by"
-                        f" hand, then Retry T{tool_index}.")
+                        f" hand, then Retry {slot_label(tool_index)}.")
 
             # Get runout details for prompt
             instance_num = get_instance_from_tool(tool_index)
@@ -1254,7 +1255,7 @@ class RunoutMonitor:
                     material = inv.get("material", "unknown")
                     color = inv.get("color", [0, 0, 0])
                     self.gcode.respond_info(
-                        f"ACE: Runout on T{tool_index}: {material} "
+                        f"ACE: Runout on {slot_label(tool_index)}: {material} "
                         f"RGB({color[0]},{color[1]},{color[2]})"
                     )
 
@@ -1264,7 +1265,7 @@ class RunoutMonitor:
             if inline:
                 if next_tool >= 0:
                     self.gcode.respond_info(
-                        f"ACE: Endless spool match found: T{tool_index} → T{next_tool}"
+                        f"ACE: Endless spool match found: {slot_label(tool_index)} → {slot_label(next_tool)}"
                         f" (swap in place, no pause)")
                     self.endless_spool.execute_swap(tool_index, next_tool, inline=True)
                     return
@@ -1277,7 +1278,7 @@ class RunoutMonitor:
             if not swap_allowed:
                 self.endless_spool.notify(
                     "runout", "ACE runout",
-                    f"Print paused: T{tool_index} stopped but its slot still has filament")
+                    f"Print paused: {slot_label(tool_index)} stopped but its slot still has filament")
                 return
 
             if not endless_spool_enabled:
@@ -1286,23 +1287,23 @@ class RunoutMonitor:
                     "Refill spool and resume manually."
                 )
                 self.endless_spool.notify(
-                    "runout", "ACE runout", f"Print paused: T{tool_index} ran out")
+                    "runout", "ACE runout", f"Print paused: {slot_label(tool_index)} ran out")
                 return
 
             # Step 5: Try to find exact material/color match
             if next_tool < 0:
                 self.gcode.respond_info(
-                    f"ACE: No endless spool match found for T{tool_index}. "
+                    f"ACE: No endless spool match found for {slot_label(tool_index)}. "
                     f"Staying paused. Refill spool or load matching material."
                 )
                 self.endless_spool.notify(
                     "runout", "ACE runout",
-                    f"Print paused: T{tool_index} ran out and no identical spool is loaded")
+                    f"Print paused: {slot_label(tool_index)} ran out and no identical spool is loaded")
                 return
 
             # Step 6: Match found - close prompt and execute automatic swap
             self.gcode.respond_info(
-                f"ACE: Endless spool match found: T{tool_index} → T{next_tool}"
+                f"ACE: Endless spool match found: {slot_label(tool_index)} → {slot_label(next_tool)}"
             )
 
             # Close prompt before auto-swap (since we're handling it automatically)

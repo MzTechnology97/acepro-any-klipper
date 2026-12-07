@@ -18,6 +18,7 @@ from .config import (
     get_instance_from_tool,
     get_local_slot,
     get_tool_offset,
+    slot_label,
 )
 
 
@@ -45,7 +46,7 @@ class EndlessSpool:
         if tool is not None and tool >= 0 and tool not in self._unusable:
             self._unusable.add(tool)
             self.gcode.respond_info(
-                f"ACE: T{tool} could not be fed - skipped by endless spool until it is"
+                f"ACE: {slot_label(tool)} could not be fed - skipped by endless spool until it is"
                 f" refilled or the print ends")
 
     def clear_unusable(self, tool=None):
@@ -149,7 +150,7 @@ class EndlessSpool:
             status = cand_ace.inventory[local_slot].get("status")
             if status != "ready" or not self.is_usable(cand):
                 logging.info(
-                    f"ACE: Chain candidate T{cand} skipped - status={status}"
+                    f"ACE: Chain candidate {slot_label(cand)} skipped - status={status}"
                     f"{'' if self.is_usable(cand) else ', failed to feed'} (need 'ready')")
                 continue
             logging.info(f"ACE: Chain match: T{current_tool} -> T{cand}")
@@ -233,7 +234,7 @@ class EndlessSpool:
             cand_status = cand_inv.get("status")
             if cand_status != "ready":
                 logging.info(
-                    f"ACE: T{candidate_tool} skipped - status={cand_status} (need 'ready')"
+                    f"ACE: {slot_label(candidate_tool)} skipped - status={cand_status} (need 'ready')"
                 )
                 continue
             if not self.is_usable(candidate_tool):
@@ -250,14 +251,14 @@ class EndlessSpool:
             # SAFETY: Never match "unknown" materials - we don't know if they're compatible!
             if current_material == "unknown" or cand_material == "unknown":
                 logging.info(
-                    f"ACE: T{candidate_tool} skipped - cannot match unknown materials "
+                    f"ACE: {slot_label(candidate_tool)} skipped - cannot match unknown materials "
                     f"(current='{current_material}', candidate='{cand_material}')"
                 )
                 continue
 
             if cand_material != current_material:
                 logging.info(
-                    f"ACE: T{candidate_tool} skipped - material mismatch "
+                    f"ACE: {slot_label(candidate_tool)} skipped - material mismatch "
                     f"(want '{current_material}', got '{cand_material}')"
                 )
                 continue
@@ -266,28 +267,28 @@ class EndlessSpool:
                 cand_color = cand_inv.get("color", [0, 0, 0])
                 if cand_color != current_color:
                     logging.info(
-                        f"ACE: T{candidate_tool} skipped - color mismatch "
+                        f"ACE: {slot_label(candidate_tool)} skipped - color mismatch "
                         f"(want RGB({current_color[0]},{current_color[1]},{current_color[2]}), "
                         f"got RGB({cand_color[0]},{cand_color[1]},{cand_color[2]}))"
                     )
                     continue
 
             logging.info(
-                f"ACE: Match found: T{current_tool} → T{candidate_tool}"
+                f"ACE: Match found: {slot_label(current_tool)} → {slot_label(candidate_tool)}"
             )
             return candidate_tool
 
         if match_mode == "material":
             logging.info(
-                f"ACE: No match for T{current_tool} (material: {current_material})"
+                f"ACE: No match for {slot_label(current_tool)} (material: {current_material})"
             )
         elif match_mode == "next":
             logging.info(
-                f"ACE: No ready spool available for T{current_tool}"
+                f"ACE: No ready spool available for {slot_label(current_tool)}"
             )
         else:
             logging.info(
-                f"ACE: No match for T{current_tool} "
+                f"ACE: No match for {slot_label(current_tool)} "
                 f"({current_material}, RGB({current_color[0]},{current_color[1]},{current_color[2]}))"
             )
         return -1
@@ -355,8 +356,8 @@ class EndlessSpool:
         if (wanted is None or current is None or current.get("status") != "ready"
                 or not self._identical(wanted, current)):
             return tool
-        message = (f"ACE: T{tool} has the same spool type as the loaded T{loaded}"
-                   f" - printing on with T{loaded}")
+        message = (f"ACE: {slot_label(tool)} has the same spool type as the loaded {slot_label(loaded)}"
+                   f" - printing on with {slot_label(loaded)}")
         logging.info(message)
         if gcmd is not None:
             gcmd.respond_info(message)
@@ -498,7 +499,7 @@ class EndlessSpool:
         2. Search for next matching spool
         3. Retry with new candidate
         """
-        self.gcode.respond_info(f"ACE: Endless spool swap: T{from_tool} → T{to_tool}")
+        self.gcode.respond_info(f"ACE: Endless spool swap: {slot_label(from_tool)} → {slot_label(to_tool)}")
 
         tried_tools = {from_tool}
         current_target_tool = to_tool
@@ -511,7 +512,7 @@ class EndlessSpool:
                 try:
                     self.gcode.respond_info(
                         f"ACE: Tool change attempt {swap_attempt + 1}/{max_swap_attempts}: "
-                        f"T{from_tool} → T{current_target_tool}"
+                        f"{slot_label(from_tool)} → {slot_label(current_target_tool)}"
                     )
 
                     from_inst_num = get_instance_from_tool(from_tool)
@@ -521,7 +522,7 @@ class EndlessSpool:
                         if ace_inst:
                             ace_inst.inventory[from_slot]["status"] = "empty"
                             self.manager._sync_inventory_to_persistent(from_inst_num, flush=False)
-                            self.gcode.respond_info(f"ACE: Marked T{from_tool} as empty")
+                            self.gcode.respond_info(f"ACE: Marked {slot_label(from_tool)} as empty")
 
                     status = self.manager.perform_tool_change(from_tool, current_target_tool, is_endless_spool=True)
                     self.gcode.respond_info(f"ACE: {status}")
@@ -535,13 +536,13 @@ class EndlessSpool:
                         # only the print file has to go on.
                         self.printer.lookup_object("pause_resume").send_resume_command()
                         self.gcode.respond_info(
-                            f"ACE: Printing continues from T{current_target_tool}")
+                            f"ACE: Printing continues from {slot_label(current_target_tool)}")
                     else:
                         self.gcode.respond_info("ACE: Resuming print")
                         self.manager.gcode.run_script_from_command("RESUME PURGE=0")
                     self.notify(
                         "runout_swap", "ACE runout swap",
-                        f"T{from_tool} ran out, printing continues from T{current_target_tool}")
+                        f"{slot_label(from_tool)} ran out, printing continues from {slot_label(current_target_tool)}")
 
                     return True
 
@@ -559,7 +560,7 @@ class EndlessSpool:
                     tried_tools.add(current_target_tool)
 
                     self.gcode.respond_info(
-                        f"ACE: Attempting recovery - smart unload T{current_target_tool}..."
+                        f"ACE: Attempting recovery - smart unload {slot_label(current_target_tool)}..."
                     )
 
                     try:
@@ -575,7 +576,7 @@ class EndlessSpool:
 
                             ace_inst.inventory[to_slot]["status"] = "empty"
                             self.manager._sync_inventory_to_persistent(to_inst_num, flush=False)
-                            self.gcode.respond_info(f"ACE: Marked T{current_target_tool} as empty (failed swap)")
+                            self.gcode.respond_info(f"ACE: Marked {slot_label(current_target_tool)} as empty (failed swap)")
 
                     except Exception as unload_error:
                         self.gcode.respond_info(
@@ -612,7 +613,7 @@ class EndlessSpool:
                             f"No more matching spools available (already tried: {sorted(tried_tools)})"
                         )
 
-                    self.gcode.respond_info(f"ACE: Found next candidate: T{next_tool}")
+                    self.gcode.respond_info(f"ACE: Found next candidate: {slot_label(next_tool)}")
                     current_target_tool = next_tool
 
         except Exception as e:
@@ -629,7 +630,7 @@ class EndlessSpool:
                         self.gcode.respond_info(f"ACE: {script.split()[0]} failed: {pause_error}")
             self.gcode.respond_info("ACE: Print is PAUSED - fix the issue and RESUME manually")
             self.notify("runout", "ACE runout",
-                        f"Print paused: swap from T{from_tool} failed - {str(e).splitlines()[0][:80]}")
+                        f"Print paused: swap from {slot_label(from_tool)} failed - {str(e).splitlines()[0][:80]}")
 
             # Show user prompt for failed swap
             from_inst_num = get_instance_from_tool(from_tool)
@@ -675,7 +676,7 @@ class EndlessSpool:
         short_error = error_msg.split('\n')[0][:100]
 
         prompt_text = (
-            f"Endless spool swap failed for T{tool_index} (ACE {instance_num}, Slot {local_slot}) - "
+            f"Endless spool swap failed for {slot_label(tool_index)} - "
             f"Material: {material}, Color: {color_str}. Error: {short_error}. "
             f"Please refill spool or load matching material, then RESUME."
         )
