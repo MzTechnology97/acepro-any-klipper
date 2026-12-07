@@ -135,6 +135,12 @@ class TestRuntimeKeys(unittest.TestCase):
         self.assertTrue(preload_mode_supported(3, {"fa_preload_insert_only": 1}))
         self.assertTrue(preload_mode_supported(2, {}))
 
+    def test_rfid_spi_speed_only_with_reader_build(self):
+        from ace.assist_diag import runtime_keys
+        self.assertNotIn("rfid_spi_speed", runtime_keys({"fa_rfid_listen": 3}))   # pre-sweep build
+        self.assertNotIn("rfid_spi_speed", runtime_keys({}))
+        self.assertEqual(runtime_keys({"fa_rfid_listen": 15})["rfid_spi_speed"], (20, 0, 0, 6))
+
 
 class TestApplyAtConnect(unittest.TestCase):
     """unwind1a host_stop_rewind_mm lives in the ACE's RAM: the driver writes it again."""

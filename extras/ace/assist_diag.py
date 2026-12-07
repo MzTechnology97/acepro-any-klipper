@@ -99,11 +99,17 @@ RUNTIME_KEYS = {
     "auto_preload_mode": (6, 1, 0, 3),
     # preloadmode2a: cleanup rewind after a confirmed input loss (spool end), 0 = none
     "input_loss_rewind_mm": (7, 0, 0, 13),
+    # reader build (OpenACE docs/rfid-reader-spi.md): RFID reader SPI step, 0 stock .. 6 (x84);
+    # bench 2026-12-07: step 1 (x2) reads on both readers, step 2 (x5) garbles the reads
+    "rfid_spi_speed": (20, 0, 0, 6),
 }
-# keys a firmware only has with this capability
+# keys a firmware only has with this capability: name, or (name, bit mask)
 RUNTIME_KEY_CAPS = {"host_stop_rewind_mm": "fa_host_stop_rewind",
                     "auto_preload_mode": "fa_auto_preload_mode",
-                    "input_loss_rewind_mm": "fa_input_loss_rewind"}
+                    "input_loss_rewind_mm": "fa_input_loss_rewind",
+                    # fa_rfid_listen bit 3 (sweep) = the reader build with key 20 steps 0..6.
+                    # shortcut: 3592468 also sets it with another step table; never flash it
+                    "rfid_spi_speed": ("fa_rfid_listen", 8)}
 # auto_preload_mode values a firmware only has with this capability
 PRELOAD_MODE_CAPS = {3: "fa_preload_insert_only"}
 # preloadmode1a runtime_config preload_hold_reason
@@ -114,8 +120,13 @@ PRELOAD_HOLD_REASONS = ("none", "automatic preload disabled", "slot loaded towar
 def runtime_keys(device_info):
     """The RUNTIME_KEYS entries this firmware accepts."""
     info = device_info or {}
+
+    def has(cap):
+        name, mask = cap if isinstance(cap, tuple) else (cap, None)
+        value = info.get(name)
+        return bool(value) if mask is None else isinstance(value, int) and bool(value & mask)
     return {n: v for n, v in RUNTIME_KEYS.items()
-            if n not in RUNTIME_KEY_CAPS or info.get(RUNTIME_KEY_CAPS[n])}
+            if n not in RUNTIME_KEY_CAPS or has(RUNTIME_KEY_CAPS[n])}
 
 
 def preload_mode_supported(mode, device_info):

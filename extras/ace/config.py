@@ -290,6 +290,10 @@ def read_ace_config(config):
     # OpenACE preloadmode2a: rewind after a confirmed input loss (spool end), 0..13; -1 = leave it
     ace_config["runtime_input_loss_rewind_mm"] = config.getint(
         "runtime_input_loss_rewind_mm", -1, minval=-1, maxval=13)
+    # OpenACE reader build: RFID reader SPI step 0 (stock) .. 6, written at every connect
+    # (the ACE boots at 0); -1 = leave it
+    ace_config["runtime_rfid_spi_speed"] = config.getint(
+        "runtime_rfid_spi_speed", -1, minval=-1, maxval=6)
     ace_config["timeout_multiplier"] = config.getint("timeout_multiplier", 2)
     ace_config["default_color_change_purge_length"] = config.getint("default_color_change_purge_length", "50")
     ace_config["default_color_change_purge_speed"] = config.getint("default_color_change_purge_speed", "400")
