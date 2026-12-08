@@ -25,6 +25,7 @@ from .config import (
     SLOT_PARK_STATES,
     RFID_STATE_NO_INFO,
     RFID_STATE_IDENTIFIED,
+    RFID_STATE_FAILED,
     MAX_RETRIES,
     get_tool_offset,
     get_ace_instance_and_slot_for_tool,
@@ -210,6 +211,8 @@ class AceInstance:
         self._dryer_duration = 0
         self._pending_rfid_queries = set()  # Track slots with in-flight RFID queries
         self._rfid_state_seen = {}  # slot -> rfid state of the last status this session
+        self._tag_seen = set()  # slots whose current spool showed a tag (rfid 1/2) since it went in
+        self._tag_pass_key = None  # runtime key 16 last written (None = unknown, e.g. after a reset)
         self._profile_kept_loaded = set()  # emptied loaded slots whose profile waits for a new spool
         self._rfid_recheck_slots = set()  # inserted spools waiting for a tag re-query
         self._rfid_lease_sent = None  # Jobs2 host_idle lease: last value sent
@@ -2764,6 +2767,7 @@ class AceInstance:
                                 "current"]:
                             self.inventory[idx].pop(key, None)
                         self._pending_rfid_queries.discard(idx)
+                        self._tag_seen.discard(idx)   # the next spool must show its own tag
 
                         # SV08: a removed spool takes its profile with it; the slot stays without
                         # one until a tagged spool brings its own. The loaded tool keeps it for
@@ -2799,6 +2803,8 @@ class AceInstance:
                         rfid_state = slot.get("rfid")
                         prev_rfid_state = self._rfid_state_seen.get(idx)
                         self._rfid_state_seen[idx] = rfid_state
+                        if rfid_state in (RFID_STATE_FAILED, RFID_STATE_IDENTIFIED):
+                            self._tag_seen.add(idx)   # a tag answered, read or not (Bambu reads fail)
 
                         # When RFID sync enabled: only use data from get_filament_info callback
                         # Don't read material/color/sku from get_status - it may be stale
@@ -2999,7 +3005,7 @@ class AceInstance:
             return
         slot = remaining.tag_pass_slot(self.instance_num)
         now = self.reactor.monotonic()
-        if slot is None or now < getattr(self, "_tag_pass_next_poll", 0):
+        if slot is None or slot not in self._tag_seen or now < getattr(self, "_tag_pass_next_poll", 0):
             return
         self._tag_pass_next_poll = now + self.TAG_PASS_PERIOD_S
         tool = self.tool_offset + slot
@@ -3010,6 +3016,38 @@ class AceInstance:
             if result.get("ring") and result.get("slot") == slot:
                 remaining.on_tag_passes(tool, result, self.reactor.monotonic())
         self.send_request(self.protocol.build_debug_request("scan_rfid", {"tag_passes": 1}), reply)
+
+    TAG_PASS_KEY = 16
+    TAG_PASS_PERIOD_MS = 250   # the firmware boot value
+
+    def _sync_tag_pass_key(self):
+        """SV08: during a print the ACE polls the printed slot's reader about every 300 ms
+        (R3 tag passes, runtime key 16). Keep that only when the slot's spool showed a tag;
+        outside a print it stays on, so loads can still find a new spool's tag."""
+        info = getattr(self.serial_mgr, "device_info", None) or {}
+        if not info.get("fa_rfid_tag_passes") or self.firmware_update_active:
+            return
+        now = self.reactor.monotonic()
+        if now < getattr(self, "_tag_pass_key_retry_at", 0):
+            return
+        want = self.TAG_PASS_PERIOD_MS
+        if self._is_printing_or_paused():
+            tool = self.manager.state.get("ace_current_index", -1) if self.manager else -1
+            ace, slot = get_ace_instance_and_slot_for_tool(tool)
+            if ace is not self or slot not in self._tag_seen:
+                want = 0
+        if want == self._tag_pass_key:
+            return
+        self._tag_pass_key = want
+        def reply(response):
+            if (response or {}).get("code") != 0:
+                self._tag_pass_key = None
+                self._tag_pass_key_retry_at = self.reactor.monotonic() + 30.
+                logging.info(f"ACE[{self.instance_num}]: tag pass key {want} refused: {response}")
+        logging.info(f"ACE[{self.instance_num}]: RFID tag passes during print "
+                     f"{'on' if want else 'off'} (runtime key 16 = {want})")
+        self.send_request(self.protocol.build_debug_request(
+            "runtime_config", {"key": self.TAG_PASS_KEY, "value": want}), reply)
 
     def _maybe_poll_telemetry(self):
         # SV08: OpenACE Jobs2r7 get_telemetry (dryer NTCs at 0.1 C, heater mode/duty, loop gap)
@@ -3088,6 +3126,7 @@ class AceInstance:
             self._maybe_poll_rfid_jobs()
             self._maybe_poll_telemetry()
             self._maybe_poll_tag_passes()
+            self._sync_tag_pass_key()
 
             # Restore pending feed assist after first successful heartbeat
             self._maybe_restore_pending_feed_assist()
@@ -3607,6 +3646,7 @@ class AceInstance:
         # read it once get_info has told what the firmware supports
         if not self._is_printing_or_paused():
             self._runtime_apply_until = self.reactor.monotonic() + self.RUNTIME_APPLY_HOLD_S
+        self._tag_pass_key = None   # an ACE reset puts key 16 back to its boot value
         self.reactor.register_callback(
             lambda eventtime: (self.apply_runtime_settings(), self.capture_diagnostics("reconnected")),
             self.reactor.monotonic() + 5.0)
