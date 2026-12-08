@@ -2437,6 +2437,10 @@ def toolchange_homing_script(needed_axes, homed_axes):
     return "G28 " + " ".join(axis.upper() for axis in missing)
 
 
+UNLOAD_MAX_FAILURES = 2      # after this many failed unloads in a row...
+UNLOAD_RETRY_HOLD_S = 60.0   # ...an unload asked this soon after the last one needs FORCE=1
+
+
 def cmd_ACE_CHANGE_TOOL(manager, gcmd, tool_index):
     """Handle tool change command."""
     if not manager.get_ace_global_enabled():
@@ -2453,6 +2457,19 @@ def cmd_ACE_CHANGE_TOOL(manager, gcmd, tool_index):
     printer = get_printer()
 
     if tool_index == -1:
+        # SV08: a filament stuck at the toolhead is pulled taut by the failed unload,
+        # which presses the Orbiter unload button, whose macro sends TOOL=-1 again: a loop.
+        # One retry is allowed (a first unload can fail and the second pass free it).
+        failed_at = getattr(manager, "unload_failed_at", None)
+        if (failed_at is not None and getattr(manager, "unload_failures", 0) >= UNLOAD_MAX_FAILURES
+                and not gcmd.get_int("FORCE", 0)
+                and manager.reactor.monotonic() - failed_at < UNLOAD_RETRY_HOLD_S):
+            gcmd.respond_info(
+                f"ACE: unload stopped - {manager.unload_failures} attempts failed in a row, the "
+                f"filament is probably stuck at the toolhead. Check it, then "
+                f"ACE_CHANGE_TOOL TOOL=-1 FORCE=1")
+            return
+
         current_tool = manager.state.get("ace_current_index", -1)
         if current_tool < 0:
             current_tool = manager.tool_at_toolhead()

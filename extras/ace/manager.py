@@ -184,6 +184,8 @@ class AceManager:
         self.config = config
         self.printer = config.get_printer()
         self.reactor = self.printer.get_reactor()
+        self.unload_failed_at = None   # reactor time of the last failed smart_unload
+        self.unload_failures = 0       # failed smart_unloads in a row
         self.gcode = self.printer.lookup_object("gcode")
         self.ace_config = read_ace_config(config)
 
@@ -1752,8 +1754,13 @@ class AceManager:
         if tool_index < 0 and self.state.get("ace_current_index", -1) < 0:
             tool_index = self._identify_unrecorded_tool()
         self._heater_target_before = self._extruder_target()
-        unloaded = self._smart_unload(tool_index, prepare_toolhead, keep_heater,
-                                      cycle_on_blocked)
+        try:
+            unloaded = self._smart_unload(tool_index, prepare_toolhead, keep_heater,
+                                          cycle_on_blocked)
+        except Exception:
+            self._note_unload(False)
+            raise
+        self._note_unload(unloaded)
         if unloaded:
             self.record_stat("unloads", 1)
             if tool_index >= 0:
@@ -1762,6 +1769,11 @@ class AceManager:
                 # Whichever filament was in the shared tube is out of it.
                 self.state.set("ace_parked_tools", [])
         return unloaded
+
+    def _note_unload(self, unloaded):
+        """For ACE_CHANGE_TOOL TOOL=-1: it stops retrying after failures in a row."""
+        self.unload_failures = 0 if unloaded else self.unload_failures + 1
+        self.unload_failed_at = None if unloaded else self.reactor.monotonic()
 
     def _identify_unrecorded_tool(self):
         """The tool to unload when none is on record: the printer's answer,
