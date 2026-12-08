@@ -43,7 +43,10 @@ class AceSerialManager:
     """Manages serial communication with a single ACE Pro unit."""
 
     QUEUE_MAXSIZE = 1024
-    WINDOW_SIZE = 4
+    # SV08: one request at a time. The stock ACE CDC driver shares its TX length field
+    # with the RX interrupt, so a request arriving during a long reply cuts packets
+    # out of that reply (2026-12-08: 58 broken replies in 19.5 h with 4 in flight).
+    WINDOW_SIZE = 1
     DEFAULT_TIMEOUT_S = 5.0
     # A connected port that takes no output for this long is reconnected.
     TX_STALL_LIMIT_S = 2.0
@@ -1609,6 +1612,9 @@ class AceSerialManager:
                 # Track unsolicited message for communication health supervision
                 self._track_comm_unsolicited()
 
+        if responses and self.writer_timer is not None:
+            # a reply frees the window: send the next queued request now, not at the next writer tick
+            self.reactor.update_timer(self.writer_timer, self.reactor.NOW)
         return eventtime + 0.05
 
     def _get_status_debug_state(self, device_id):
