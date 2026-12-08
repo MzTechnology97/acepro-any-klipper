@@ -25,7 +25,6 @@ from .config import (
     SLOT_PARK_STATES,
     RFID_STATE_NO_INFO,
     RFID_STATE_IDENTIFIED,
-    RFID_STATE_FAILED,
     MAX_RETRIES,
     get_tool_offset,
     get_ace_instance_and_slot_for_tool,
@@ -2806,8 +2805,9 @@ class AceInstance:
                         rfid_state = slot.get("rfid")
                         prev_rfid_state = self._rfid_state_seen.get(idx)
                         self._rfid_state_seen[idx] = rfid_state
-                        if rfid_state in (RFID_STATE_FAILED, RFID_STATE_IDENTIFIED):
-                            self._set_tag_seen(idx, True)   # a tag answered, read or not (Bambu reads fail)
+                        if rfid_state == RFID_STATE_IDENTIFIED:
+                            # only 2 proves a tag (Bambu too): the ACE reports 1 for a scan that found none
+                            self._set_tag_seen(idx, True)
 
                         # When RFID sync enabled: only use data from get_filament_info callback
                         # Don't read material/color/sku from get_status - it may be stale

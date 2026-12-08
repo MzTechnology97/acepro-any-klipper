@@ -107,7 +107,9 @@ class TagSeenTrackingTests(unittest.TestCase):
         ace, _ = self.make()
         self.status(ace, "ready", 0)
         self.assertNotIn(1, ace._tag_seen)
-        self.status(ace, "ready", 1)       # a tag answered (unreadable Bambu tags too)
+        self.status(ace, "ready", 1)       # the ACE's "scanned, no tag" (seen on tagless spools)
+        self.assertNotIn(1, ace._tag_seen)
+        self.status(ace, "ready", 2)       # a tag was read (a Bambu tag reports 2 as well)
         self.assertIn(1, ace._tag_seen)
         self.status(ace, "ready", 0)       # stays: the spool did not change
         self.assertIn(1, ace._tag_seen)
