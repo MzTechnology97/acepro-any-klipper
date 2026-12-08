@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 import json
+import logging
 import struct
 from typing import Any, Dict, Mapping, Tuple
 
@@ -116,7 +117,11 @@ class AceJsonProtocolAdapter(AceProtocolAdapter):
 
             terminator_idx = 4 + payload_len + 2
             if working[terminator_idx] != 0xFE:
+                bad = bytes(working)
                 working, dropped = self._skip_to_next_header(working)
+                # SV08: the raw bytes show which reply broke and where (lost USB packet or not)
+                logging.info("ACE frame tail invalid: payload_len=%d dropped=%d raw=%s",
+                             payload_len, dropped, bad[:dropped + 8].hex())
                 notices.append(
                     f"Invalid frame tail, resyncing (dropped {dropped} bytes)"
                 )
