@@ -157,6 +157,7 @@ class AceInstance:
         self.runtime_auto_preload_mode = int(ace_config.get("runtime_auto_preload_mode", -1))
         self.runtime_input_loss_rewind_mm = int(ace_config.get("runtime_input_loss_rewind_mm", -1))
         self.runtime_rfid_spi_speed = int(ace_config.get("runtime_rfid_spi_speed", -1))
+        self.runtime_cdc_tx = int(ace_config.get("runtime_cdc_tx", -1))
         self.diagnostics_live_interval = float(ace_config.get("diagnostics_live_interval", 0.))
         self.runtime_preload_mm = int(ace_config.get("runtime_preload_mm", -1))
         self.toolhead_slow_loading_speed = float(ace_config["toolhead_slow_loading_speed"])
@@ -380,7 +381,7 @@ class AceInstance:
                 ("preload_mm", preload),
                 *((n, value(n)) for n in ("insertion_filter_ms", "assist_segment_mm", "assist_speed",
                                           "host_stop_rewind_mm", "input_loss_rewind_mm",
-                                          "rfid_spi_speed")))
+                                          "rfid_spi_speed", "cdc_tx")))
                 if v >= 0 and name in keys]
             gated = mode > 0 and preload >= 0
             if gated:
@@ -480,7 +481,8 @@ class AceInstance:
                             "host_stop_rewind_mm": "runtime_host_stop_rewind_mm",
                             "input_loss_rewind_mm": "runtime_input_loss_rewind_mm",
                             "auto_preload_mode": "runtime_auto_preload_mode",
-                            "rfid_spi_speed": "runtime_rfid_spi_speed"}
+                            "rfid_spi_speed": "runtime_rfid_spi_speed",
+                            "cdc_tx": "runtime_cdc_tx"}
 
     def runtime_overrides(self):
         """Settings saved from Mainsail / ACE_RUNTIME_CONFIG SAVE=1 for this unit."""

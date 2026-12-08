@@ -294,6 +294,9 @@ def read_ace_config(config):
     # (the ACE boots at 0); -1 = leave it
     ace_config["runtime_rfid_spi_speed"] = config.getint(
         "runtime_rfid_spi_speed", -1, minval=-1, maxval=6)
+    # OpenACE cdc_tx build: 1 = replies a host packet cannot cut (runtime key 28, boots at 0
+    # = stock transmit), written at every connect; -1 = leave it
+    ace_config["runtime_cdc_tx"] = config.getint("runtime_cdc_tx", -1, minval=-1, maxval=1)
     ace_config["timeout_multiplier"] = config.getint("timeout_multiplier", 2)
     ace_config["default_color_change_purge_length"] = config.getint("default_color_change_purge_length", "50")
     ace_config["default_color_change_purge_speed"] = config.getint("default_color_change_purge_speed", "400")

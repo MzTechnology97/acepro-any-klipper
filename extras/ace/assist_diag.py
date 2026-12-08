@@ -64,6 +64,8 @@ EVENT_NAMES = {
     57: "rfid_scan_begin", 58: "rfid_scan_end",
     59: "rfid_input_drop", 60: "rfid_read_outcome", 62: "rfid_selector_switch",
     69: "rfid_uid_moved",   # uidmove: aux = new slot | old slot << 4, the old record is cleared
+    70: "rfid_step_low",    # key 25: a feed STEP half pulse finished at an M entry, aux = slot | 16
+    71: "cdc_tx_drop",      # key 28: aux = kind (1 endpoint busy, 2 not configured, 3 packet timeout) | packet << 2
     52: "preload_initial_reverse_skipped",  # Preload1b, fa_preload_no_initial_reverse
 }
 HALL_DECISIONS = ("not evaluated", "no demand", "demand")
@@ -103,6 +105,9 @@ RUNTIME_KEYS = {
     # reader build (OpenACE docs/rfid-reader-spi.md): RFID reader SPI step, 0 stock .. 6 (x84);
     # bench 2026-12-07: step 1 (x2) reads on both readers, step 2 (x5) garbles the reads
     "rfid_spi_speed": (20, 0, 0, 6),
+    # cdc_tx build (OpenACE docs/cdc-tx.md): 1 = reply transmit that a host packet arriving
+    # mid-reply cannot cut (stock shares its length field with the RX interrupt); 0 = stock
+    "cdc_tx": (28, 0, 0, 1),
 }
 # keys a firmware only has with this capability: name, or (name, bit mask)
 RUNTIME_KEY_CAPS = {"host_stop_rewind_mm": "fa_host_stop_rewind",

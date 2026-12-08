@@ -162,6 +162,12 @@ class TestApplyAtConnect(unittest.TestCase):
         self.assertTrue(inst.apply_runtime_settings())
         self.assertEqual(inst._assist_diag.runtime_config.call_args[0][0], [("host_stop_rewind_mm", 3)])
 
+    def test_cdc_tx_written_when_configured(self):
+        inst = self.inst(-1, {})
+        inst.runtime_cdc_tx = 1
+        self.assertTrue(inst.apply_runtime_settings())
+        self.assertEqual(inst._assist_diag.runtime_config.call_args[0][0], [("cdc_tx", 1)])
+
     def test_preload_mode_written_with_preloadmode1a(self):
         inst = self.inst(3, {"fa_host_stop_rewind": 1, "fa_auto_preload_mode": 1}, preload=0)
         self.assertTrue(inst.apply_runtime_settings())
