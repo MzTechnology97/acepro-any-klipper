@@ -2558,6 +2558,7 @@ class AceInstance:
 
     def _status_update_callback(self, response):
         """Handle status updates from ACE hardware."""
+        self._load_tag_seen()
         inventory_changed = False
         feed_assist_was_active = self._feed_assist_index
         filament_loaded = False
@@ -2767,7 +2768,7 @@ class AceInstance:
                                 "current"]:
                             self.inventory[idx].pop(key, None)
                         self._pending_rfid_queries.discard(idx)
-                        self._tag_seen.discard(idx)   # the next spool must show its own tag
+                        self._set_tag_seen(idx, False)   # the next spool must show its own tag
 
                         # SV08: a removed spool takes its profile with it; the slot stays without
                         # one until a tagged spool brings its own. The loaded tool keeps it for
@@ -2804,7 +2805,7 @@ class AceInstance:
                         prev_rfid_state = self._rfid_state_seen.get(idx)
                         self._rfid_state_seen[idx] = rfid_state
                         if rfid_state in (RFID_STATE_FAILED, RFID_STATE_IDENTIFIED):
-                            self._tag_seen.add(idx)   # a tag answered, read or not (Bambu reads fail)
+                            self._set_tag_seen(idx, True)   # a tag answered, read or not (Bambu reads fail)
 
                         # When RFID sync enabled: only use data from get_filament_info callback
                         # Don't read material/color/sku from get_status - it may be stale
@@ -3019,6 +3020,26 @@ class AceInstance:
 
     TAG_PASS_KEY = 16
     TAG_PASS_PERIOD_MS = 250   # the firmware boot value
+    TAG_SEEN_VAR = "ace_tag_slots"
+
+    def _load_tag_seen(self):
+        """Tagged slots survive a Klipper restart or an ACE power cycle: the ACE forgets a
+        tag until it reads it again. shortcut: a spool swapped while the ACE was off keeps
+        the old flag until it leaves its slot (costs only useless or missing polls)."""
+        if getattr(self, "_tag_seen_loaded", False) or self.manager is None:
+            return
+        self._tag_seen_loaded = True
+        saved = (self.manager.state.get(self.TAG_SEEN_VAR, {}) or {}).get(str(self.instance_num), [])
+        self._tag_seen |= {int(s) for s in saved}
+
+    def _set_tag_seen(self, idx, seen):
+        if (idx in self._tag_seen) == seen:
+            return
+        (self._tag_seen.add if seen else self._tag_seen.discard)(idx)
+        if self.manager is not None:
+            saved = dict(self.manager.state.get(self.TAG_SEEN_VAR, {}) or {})
+            saved[str(self.instance_num)] = sorted(self._tag_seen)
+            self.manager.state.set_and_save(self.TAG_SEEN_VAR, saved)
 
     def _sync_tag_pass_key(self):
         """SV08: during a print the ACE polls the printed slot's reader about every 300 ms

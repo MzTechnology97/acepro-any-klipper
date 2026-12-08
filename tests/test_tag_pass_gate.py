@@ -79,10 +79,32 @@ class TagSeenTrackingTests(unittest.TestCase):
         slots[1] = {"index": 1, "status": st, "rfid": rfid}
         AceInstance._status_update_callback(ace, {"result": {"slots": slots}})
 
-    def test_tag_seen_until_the_spool_leaves(self):
+    def make(self, saved=None):
         from test_slot_profile_clear import make_ace as make_inv_ace
         ace = make_inv_ace()
         ace._tag_seen = set()
+        ace._tag_seen_loaded = False
+        ace.TAG_SEEN_VAR = AceInstance.TAG_SEEN_VAR
+        store = {"ace_tag_slots": saved} if saved is not None else {}
+        ace.manager.state.get.side_effect = lambda k, d=None: store.get(k, -1 if k == "ace_current_index" else d)
+        ace.manager.state.set_and_save.side_effect = store.__setitem__
+        for name in ("_set_tag_seen", "_load_tag_seen"):
+            setattr(ace, name, (lambda n: lambda *a: getattr(AceInstance, n)(ace, *a))(name))
+        return ace, store
+
+    def test_tagged_slot_survives_a_restart(self):
+        ace, store = self.make()
+        self.status(ace, "ready", 2)
+        self.assertEqual(store["ace_tag_slots"], {"0": [1]})
+        ace2, _ = self.make(saved=store["ace_tag_slots"])
+        self.status(ace2, "ready", 0)      # the ACE forgot the tag after a power cycle
+        self.assertIn(1, ace2._tag_seen)
+        self.status(ace2, "empty", 0)
+        self.assertNotIn(1, ace2._tag_seen)
+        self.assertEqual(store["ace_tag_slots"], {"0": [1]})   # ace2's own store was written
+
+    def test_tag_seen_until_the_spool_leaves(self):
+        ace, _ = self.make()
         self.status(ace, "ready", 0)
         self.assertNotIn(1, ace._tag_seen)
         self.status(ace, "ready", 1)       # a tag answered (unreadable Bambu tags too)
