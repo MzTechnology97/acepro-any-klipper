@@ -143,7 +143,7 @@ Response params:
 
 Note: In the ACE Pro Klipper driver, these RFID values are defined as named constants:
   - RFID_STATE_NO_INFO = 0 (no RFID tag detected)
-  - RFID_STATE_FAILED = 1 (tag present but identification failed)
+  - RFID_STATE_FAILED = 1 (identification failed; OpenACE on the SV08 also reports it for a scan that found no tag, so it does not prove a tag)
   - RFID_STATE_IDENTIFIED = 2 (tag successfully identified with valid data)
   - RFID_STATE_IDENTIFYING = 3 (tag identification in progress)
 - total: 330 (Total spool weight/length, units unknown)
