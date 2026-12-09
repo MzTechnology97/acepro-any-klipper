@@ -45,13 +45,15 @@ DEFAULT_WEIGHT_G = 1000.0
 # CFS stock firmware): (core, full) circumference of the winding in mm.
 # Bambu core is the effective value calibrated from consumption to runout
 # (the bare 83 mm cardboard, C260.8, overestimated used spools).
-# Bambu full is measured on the ACE: a new 1 kg spool gave 487.3 mm per turn with
-# ~2.5 m used (2026-12-09); the K2 value 508.3 read it as 88 %.
-# shortcut: Bambu full comes from one spool; re-check it on the next new one.
-# Anycubic spools are not measured yet and use the Creality values;
+# shortcut: Anycubic spools are not measured yet and use the Creality values;
 # calibrate them like K2-OpenHost (full spool measured, core by caliper).
-SPOOL_GEOMETRY_MM = {"bambu": (284.7, 488.6), "creality": (301.6, 540.4)}
+SPOOL_GEOMETRY_MM = {"bambu": (284.7, 508.3), "creality": (301.6, 540.4)}
 DEFAULT_GEOMETRY = "creality"
+# The ACE turns the spool only in feed assist pushes and sees the tag with some lag, so
+# a turn reads short of what the K2 CFS measures: the same new Bambu spool gave 487.3 mm
+# per turn on the ACE with ~2.5 m used, i.e. ~507 mm on the K2 scale (2026-12-09).
+# shortcut: from one spool; re-check it on the next new one.
+ROTATION_SCALE = 1.04
 ROTATION_REVOLUTIONS = 3      # revolutions measured before the estimate is calibrated
 ROTATION_SPREAD = 0.03        # they must agree within 3 % of their median
 PASS_OPEN = 4                 # OpenACE R3 tag_passes flag: the pass is still open
@@ -296,7 +298,7 @@ class SpoolRemaining:
                 continue
             a, b = self._used_at(seen[i - 1]), self._used_at(centre)
             if a is not None and b is not None:
-                rot["revs"].append(b - a)
+                rot["revs"].append((b - a) * ROTATION_SCALE)
         return self._calibrate_from_rotation(tool)
 
     def _calibrate_from_rotation(self, tool):
