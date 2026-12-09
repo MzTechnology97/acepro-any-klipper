@@ -45,9 +45,12 @@ DEFAULT_WEIGHT_G = 1000.0
 # CFS stock firmware): (core, full) circumference of the winding in mm.
 # Bambu core is the effective value calibrated from consumption to runout
 # (the bare 83 mm cardboard, C260.8, overestimated used spools).
-# shortcut: Anycubic spools are not measured yet and use the Creality values;
+# Bambu full is measured on the ACE: a new 1 kg spool gave 487.3 mm per turn with
+# ~2.5 m used (2026-12-09); the K2 value 508.3 read it as 88 %.
+# shortcut: Bambu full comes from one spool; re-check it on the next new one.
+# Anycubic spools are not measured yet and use the Creality values;
 # calibrate them like K2-OpenHost (full spool measured, core by caliper).
-SPOOL_GEOMETRY_MM = {"bambu": (284.7, 508.3), "creality": (301.6, 540.4)}
+SPOOL_GEOMETRY_MM = {"bambu": (284.7, 488.6), "creality": (301.6, 540.4)}
 DEFAULT_GEOMETRY = "creality"
 ROTATION_REVOLUTIONS = 3      # revolutions measured before the estimate is calibrated
 ROTATION_SPREAD = 0.03        # they must agree within 3 % of their median

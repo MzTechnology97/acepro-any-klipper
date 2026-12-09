@@ -79,13 +79,15 @@ class TestSpoolRemaining(unittest.TestCase):
         self.assertEqual((self.est.status()["0"]["total_m"], self.est.status()["0"]["percent"]), (300.0, 50.0))
 
     def test_circumference(self):
-        self.assertEqual(sr.percent_from_circumference(508.3, "Bambu Lab"), 100.0)
+        self.assertEqual(sr.percent_from_circumference(488.6, "Bambu Lab"), 100.0)
+        # new 1 kg Bambu spool measured on the ACE, ~2.5 m used (2026-12-09)
+        self.assertEqual(sr.percent_from_circumference(487.3, "Bambu Lab"), 99.2)
         self.assertEqual(sr.percent_from_circumference(284.7, "bambulab"), 0.0)
-        self.assertEqual(sr.percent_from_circumference(400.0, "bambu"), 44.5)
+        self.assertEqual(sr.percent_from_circumference(400.0, "bambu"), 50.1)
         self.assertEqual(sr.percent_from_circumference(540.4, "ACME"), 100.0)
 
     def test_rotation_calibration(self):
-        """Tag passes every 400 mm of extrusion on a Bambu spool -> 44.5 % left."""
+        """Tag passes every 400 mm of extrusion on a Bambu spool -> 50.1 % left."""
         self.est.manager.filament_library.get = lambda fid: {"material": "PETG", "brand": "Bambu Lab"}
         self.ace.inventory[0]["filament_id"] = "B1"
         self.patches.append(patch.object(sr, "get_instance_from_tool", lambda t: 0))
@@ -103,9 +105,9 @@ class TestSpoolRemaining(unittest.TestCase):
             pct = self.est.on_tag_passes(0, {"available": True, "ring": True, "slot": 0, "passes": passes}, float(now))
             if pct is not None:
                 break
-        self.assertEqual(pct, 44.5)
+        self.assertEqual(pct, 50.1)
         self.assertEqual(self.est.status()["0"]["calibrated"], "rotation")
-        self.assertAlmostEqual(self.est.status()["0"]["percent"], 44.5, delta=0.1)
+        self.assertAlmostEqual(self.est.status()["0"]["percent"], 50.1, delta=0.1)
         self.assertIsNone(self.est.tag_pass_slot(0))                    # calibrated once
 
     def test_spool_new(self):
