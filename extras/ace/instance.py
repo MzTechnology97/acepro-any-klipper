@@ -1735,7 +1735,8 @@ class AceInstance:
                 )
                 self.manager.route_to_tool(tool, self.load_feeder())
             except Exception as e:
-                back = self.load_retry_retract_length
+                # each attempt pulls further back: 30 mm never freed a jam behind the splitter (2026-12-09)
+                back = self.load_retry_retract_length * attempt
                 self.gcode.respond_info(
                     f"ACE[{self.instance_num}]: Exception during feed to toolhead: {e}, "
                     f"retracting filament {back:g}mm back in case it got squished and stuck "
