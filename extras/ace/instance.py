@@ -49,6 +49,7 @@ class AceInstance:
 
     # Defaults for slots that report ready but provide no metadata
     DEFAULT_MATERIAL = "Unknown"
+    SPOOL_BLIP_S = 10.0  # loaded slot empty and back within this: same spool (see _loaded_blip_return)
     DEFAULT_COLOR = [0, 0, 0]
     DEFAULT_TEMP = 0
 
@@ -214,6 +215,7 @@ class AceInstance:
         self._tag_seen = set()  # slots whose current spool showed a tag (rfid 1/2) since it went in
         self._tag_pass_key = None  # runtime key 16 last written (None = unknown, e.g. after a reset)
         self._profile_kept_loaded = set()  # emptied loaded slots whose profile waits for a new spool
+        self._loaded_empty = {}  # loaded slot read empty -> (time, its inventory then)
         self._rfid_recheck_slots = set()  # inserted spools waiting for a tag re-query
         self._rfid_lease_sent = None  # Jobs2 host_idle lease: last value sent
         self.reactor.register_timer(self._rfid_lease_tick, self.reactor.NOW)
@@ -2537,6 +2539,34 @@ class AceInstance:
             + f", assist slot {self._feed_assist_index}"
             f" count {info.get('feed_assist_count')}")
 
+    def _is_loaded_tool(self, idx):
+        return (self.manager is not None and self.manager.state.get(
+            "ace_current_index", -1) == self.tool_offset + idx)
+
+    def _note_loaded_empty(self, idx):
+        """SV08: the loaded tool's slot reads empty: keep what it was, in case it is back
+        at once (a taut strand lifts the input sensor; a spool end does not come back)."""
+        if self._is_loaded_tool(idx):
+            self._loaded_empty[idx] = (self.reactor.monotonic(), dict(self.inventory[idx]))
+
+    def _loaded_blip_return(self, idx, old_status, new_status):
+        """The loaded tool's slot is not empty again within SPOOL_BLIP_S and is still
+        loaded: the same spool, nobody swaps one that fast. Returns its saved inventory."""
+        empty = AceSlotStateMachineState.EMPTY.value
+        if old_status != empty or new_status == empty or idx not in self._loaded_empty:
+            return None
+        at, saved = self._loaded_empty.pop(idx)
+        gone = self.reactor.monotonic() - at
+        if gone > self.SPOOL_BLIP_S or not self._is_loaded_tool(idx):
+            return None
+        self._profile_kept_loaded.discard(idx)
+        self._set_tag_seen(idx, bool(saved.get("rfid")))
+        saved = {k: v for k, v in saved.items() if k != "status"}
+        self.gcode.respond_info(
+            f"ACE[{self.instance_num}]: slot {idx} back after {gone:.1f} s without filament at its"
+            f" input - same spool, profile and remaining kept (material={saved.get('material')})")
+        return saved
+
     def _rfid_hold_empty(self, idx, old_status, new_status):
         """Jobs2h: an empty seen while an RFID scan moves the filament is not
         confirmed (stock presence monitor blips); the scan result decides it.
@@ -2673,9 +2703,18 @@ class AceInstance:
                                 self._pending_feed_assist_restore = idx
                                 self._feed_assist_restore_attempts = 0
 
+                        # SV08: the loaded tool read empty for a moment and is back: same spool
+                        blip = self._loaded_blip_return(idx, old_status, new_status)
+                        if blip is not None:
+                            self.inventory[idx].update(blip)
+                            updated_material = saved_material = blip.get("material", "")
+                            updated_color = blip.get("color", [0, 0, 0])
+                            updated_temp = blip.get("temp", 0)
+                            updated_rfid = bool(blip.get("rfid"))
+
                         # SV08 local patch: a spool just inserted is preloaded by the ACE
                         # firmware, which can push it past the splitter.
-                        if (old_status == AceSlotStateMachineState.EMPTY.value
+                        if (blip is None and old_status == AceSlotStateMachineState.EMPTY.value
                                 and new_status != AceSlotStateMachineState.EMPTY.value):
                             self._note_preload_start(idx)
                             # the profile kept for the loaded tool's runout belongs to the old spool
@@ -2702,7 +2741,9 @@ class AceInstance:
                             self._schedule_preload_park(idx)
 
                         # Log the state transition
-                        if (
+                        if blip is not None:
+                            pass   # _loaded_blip_return said it
+                        elif (
                             old_status == AceSlotStateMachineState.EMPTY.value
                             and new_status == AceSlotStateMachineState.READY.value
                         ):
@@ -2756,6 +2797,8 @@ class AceInstance:
 
                     # If slot is empty, clear RFID marker and metadata
                     if new_status == AceSlotStateMachineState.EMPTY.value:
+                        if old_status != new_status:
+                            self._note_loaded_empty(idx)   # before the fields below are dropped
                         updated_rfid = False
                         # Clear all optional RFID fields
                         for key in [
@@ -3369,12 +3412,15 @@ class AceInstance:
         self._record_stat("assist_drops")
         self.capture_diagnostics(f"feed assist stopped: {reason}")
         tool = self.tool_offset + slot
-        if reason == "presence_absent" or self._is_slot_empty(slot):
+        if self._is_slot_empty(slot) or (
+                reason == "presence_absent" and not self._is_loaded_tool(slot)):
             # the spool left the ACE input: nothing to push, the runout path takes over
             self.gcode.respond_info(
                 f"ACE[{self.instance_num}]: feed assist on T{tool} stopped - the ACE lost the"
                 f" filament at its input (spool end or pulled strand)")
             return
+        # presence_absent on the loaded tool whose slot still reads full: the strand left the
+        # input sensor for 2 s and came back. The restore below skips a slot gone empty by then.
         now = self.reactor.monotonic()
         recent = [t for t in getattr(self, "_fa_auto_restores", []) if now - t < 120.0]
         if len(recent) >= 3:

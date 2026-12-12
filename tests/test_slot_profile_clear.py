@@ -8,7 +8,11 @@ def make_ace(loaded=-1):
     ace = Mock(instance_num=0, SLOT_COUNT=4, tool_offset=0, rfid_inventory_sync_enabled=True,
                DEFAULT_MATERIAL="Unknown", DEFAULT_COLOR=[0, 0, 0], DEFAULT_TEMP=0,
                RFID_FIELDS=AceInstance.RFID_FIELDS, PROFILE_FIELDS=AceInstance.PROFILE_FIELDS)
-    for name in ("_clear_profile", "_has_profile", "_clear_rfid_fields"):
+    ace.SPOOL_BLIP_S = AceInstance.SPOOL_BLIP_S
+    ace.reactor.monotonic.return_value = 100.0
+    ace._loaded_empty = {}
+    for name in ("_clear_profile", "_has_profile", "_clear_rfid_fields", "_is_loaded_tool",
+                 "_note_loaded_empty", "_loaded_blip_return"):
         getattr(ace, name).side_effect = (lambda n: lambda *a: getattr(AceInstance, n)(ace, *a))(name)
     ace._rfid_hold_empty.return_value = False
     ace._rfid_job_token = None
@@ -49,10 +53,52 @@ class SlotProfileClearTests(unittest.TestCase):
         ace = make_ace(loaded=1)
         status(ace, "empty")
         self.assertEqual(ace.inventory[1]["material"], "PETG")   # endless spool still matches it
+        ace.reactor.monotonic.return_value = 100.0 + AceInstance.SPOOL_BLIP_S + 1
         status(ace, "ready")
         self.assertEqual(ace.inventory[1]["material"], "Unknown")
         self.assertNotIn("filament_id", ace.inventory[1])
         self.assertEqual(ace._profile_kept_loaded, set())
+        ace.manager.spool_remaining.on_spool_inserted.assert_called_once_with(1)
+
+    def test_loaded_tool_back_at_once_is_the_same_spool(self):
+        ace = make_ace(loaded=1)
+        ace.inventory[1].update(rfid=True, sku="A00-K0", total=330)
+        status(ace, "empty")
+        ace.reactor.monotonic.return_value = 103.0
+        status(ace, "ready")
+        inv = ace.inventory[1]
+        self.assertEqual((inv["status"], inv["material"], inv["filament_id"], inv["sku"], inv["rfid"]),
+                         ("ready", "PETG", "petg", "A00-K0", True))
+        self.assertEqual(ace._profile_kept_loaded, set())
+        ace.manager.spool_remaining.on_spool_inserted.assert_not_called()
+
+    def test_unloaded_slot_back_at_once_is_a_new_spool(self):
+        ace = make_ace(loaded=-1)
+        status(ace, "empty")
+        status(ace, "ready")
+        self.assertEqual(ace.inventory[1]["material"], "Unknown")
+
+
+class InputLossAssistTests(unittest.TestCase):
+    def reconcile(self, loaded, empty=False):
+        inst = Mock(tool_offset=0, _fa_enabled_at=None, _fa_off_streak=1, _fa_drop_handled=None,
+                    _fa_auto_restores=[], _pending_feed_assist_restore=-1, instance_num=0)
+        inst._manager_toolchange_in_progress.return_value = False
+        inst._is_slot_empty.return_value = empty
+        inst._is_loaded_tool.return_value = loaded
+        inst.reactor.monotonic.return_value = 100.0
+        AceInstance._reconcile_reported_feed_assist(
+            inst, 0, {"phase": "off", "last_stop_reason": "presence_absent"})
+        return inst._pending_feed_assist_restore
+
+    def test_loaded_slot_still_full_gets_assist_back(self):
+        self.assertEqual(self.reconcile(loaded=True), 0)
+
+    def test_empty_slot_is_left_to_the_runout(self):
+        self.assertEqual(self.reconcile(loaded=True, empty=True), -1)
+
+    def test_slot_not_loaded_is_left_alone(self):
+        self.assertEqual(self.reconcile(loaded=False), -1)
 
 
 class PreloadParkBlameTests(unittest.TestCase):
