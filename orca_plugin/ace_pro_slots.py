@@ -814,7 +814,7 @@ TEXT = {
            "chosen": "chosen", "runout": "Runout", "left": "left (Klipper estimate)",
            "swap": "Switch to an identical spool when one runs out",
            "no_groups": "No group: a swap needs at least two identical spools (same material and colour).",
-           "manual_order": "manual order", "slot_order": "slot order", "auto_order": "Slot order"},
+           "manual_order": "manual order", "slot_order": "slot order", "remaining_order": "emptiest first", "auto_order": "Emptiest first"},
     "it": {"title": "Slot ACE Pro", "refresh": "Aggiorna", "propose": "Proponi",
            "pick": "Clicca un filamento, poi la bobina da cui deve stampare.",
            "auto": "sceglie la stampante", "empty": "vuoto", "unit": "ACE", "external": "Bobina esterna",
@@ -829,7 +829,7 @@ TEXT = {
            "chosen": "scelti", "runout": "Runout", "left": "rimasto (stima Klipper)",
            "swap": "Passa a una bobina uguale quando una finisce",
            "no_groups": "Nessun gruppo: lo scambio richiede almeno due bobine uguali (stesso materiale e colore).",
-           "manual_order": "ordine manuale", "slot_order": "ordine degli slot", "auto_order": "Ordine degli slot"},
+           "manual_order": "ordine manuale", "slot_order": "ordine degli slot", "remaining_order": "prima la più vuota", "auto_order": "Prima la più vuota"},
 }
 
 PANEL_HTML = r"""

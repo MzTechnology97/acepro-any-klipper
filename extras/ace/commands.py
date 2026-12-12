@@ -2323,7 +2323,9 @@ def _print_plan(manager, path, file_name, chosen):
     filaments = print_tools.slicer_filaments(path)
     used = print_tools.tools_used(path, lambda: reactor.pause(reactor.NOW))
     if manager.get_ace_global_enabled():
-        mapping, rows, problems = print_tools.plan(used, filaments, print_tools.ready_slots(), chosen)
+        # identical spools: the first of the runout order (the emptiest unless set by hand)
+        rank = {t: i for g in manager.endless_spool.runout_groups() for i, t in enumerate(g["slots"])}
+        mapping, rows, problems = print_tools.plan(used, filaments, print_tools.ready_slots(), chosen, rank)
         error = ("ACE: no ready slot with the right material (" + "; ".join(problems.values()) + ")."
                  " Load the right spool, then start again") if problems else ""
     else:

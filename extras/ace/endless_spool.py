@@ -188,10 +188,10 @@ class EndlessSpool:
         if chain_match >= 0:
             return chain_match
 
-        # SV08 (K2): a manual runout order of the identical group wins over slot order
+        # SV08 (K2): the identical group's order (manual, or emptiest spool first) wins over slot order
         if self.get_match_mode() == "exact":
             status = self.runout_status(current_tool)
-            if status and status["strategy"] == "manual_order":
+            if status and status["strategy"] in ("manual_order", "remaining_order"):
                 return status["chain"][0] if status["chain"] else -1
 
         current_inv = ace_inst.inventory[local_slot]
@@ -431,14 +431,27 @@ class EndlessSpool:
                     out.append((tool, inv))
         return out
 
+    def _remaining_pct(self, tool):
+        """Estimated % left on the spool in `tool`, from the metres charged to it
+        (also before a tagged spool is measured); 100 when nothing is known."""
+        data = getattr(getattr(self.manager, "spool_remaining", None), "data", None)
+        entry = data.get(str(tool)) if isinstance(data, dict) else None
+        try:
+            total = float(entry["total_m"])
+            return max(0.0, 100.0 * (total - float(entry.get("used_m") or 0.0)) / total)
+        except (TypeError, KeyError, ValueError, ZeroDivisionError):
+            return 100.0
+
     def _ordered(self, tools, first=None):
         """K2 _manual_order_applies: the manual order counts only when every
-        spool of the group is in it; otherwise slot order (from `first` on)."""
+        spool of the group is in it; otherwise the emptiest spool first, so it
+        runs out before a full one is started (slot order from `first` on a tie)."""
         order = self.get_runout_order()
         if tools and all(t in order for t in tools):
             return sorted(tools, key=order.index), "manual_order"
         base = first if first is not None else 0
-        return sorted(tools, key=lambda t: ((t - base) % 1000, t)), "slot_order"
+        return (sorted(tools, key=lambda t: (round(self._remaining_pct(t), 1), (t - base) % 1000, t)),
+                "remaining_order")
 
     def runout_groups(self):
         groups = {}

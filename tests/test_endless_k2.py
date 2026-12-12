@@ -44,7 +44,7 @@ class TestRunoutOrder(unittest.TestCase):
         groups = self.es.runout_groups()
         pla = [g for g in groups if g["material"] == "PLA"][0]
         self.assertEqual(pla["slots"], [0, 1, 2])
-        self.assertEqual(pla["strategy"], "slot_order")
+        self.assertEqual(pla["strategy"], "remaining_order")
         self.assertEqual(pla["color"], "#010203")
         status = self.es.runout_status()
         self.assertEqual(status["sequence"], [1, 2, 0])   # slot order from the loaded spool on
@@ -53,7 +53,7 @@ class TestRunoutOrder(unittest.TestCase):
         self.es.set_chain(5, [6])
         self.es.set_runout_order([2, 0])               # T1 missing: still automatic
         self.assertEqual(self.es.get_chains(), {})     # chains are dropped
-        self.assertEqual(self.es.runout_status()["strategy"], "slot_order")
+        self.assertEqual(self.es.runout_status()["strategy"], "remaining_order")
         self.es.set_runout_order([2, 0, 1])
         status = self.es.runout_status()
         self.assertEqual(status["strategy"], "manual_order")
@@ -61,6 +61,15 @@ class TestRunoutOrder(unittest.TestCase):
         self.assertEqual(self.es.find_exact_match(1), 2)
         ACE_INSTANCES[0].inventory[2]["status"] = "empty"
         self.assertEqual(self.es.find_exact_match(1), 0)
+
+    def test_auto_order_uses_the_emptiest_spool_first(self):
+        # T1 loaded at 80 %, T2 at 30 %, T0 new (no estimate = full)
+        self.manager.spool_remaining.data = {"1": {"total_m": 330, "used_m": 66},
+                                             "2": {"total_m": 330, "used_m": 231}}
+        pla = [g for g in self.es.runout_groups() if g["material"] == "PLA"][0]
+        self.assertEqual(pla["slots"], [2, 1, 0])
+        self.assertEqual(self.es.runout_status()["chain"], [2, 0])
+        self.assertEqual(self.es.find_exact_match(1), 2)
 
     def test_manual_sequence_goes_on_from_the_loaded_spool(self):
         # user sequence T2 -> T0 -> T1: from T0 the next is T1, then back to T2

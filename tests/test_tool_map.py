@@ -227,6 +227,13 @@ class TestAutoMap(unittest.TestCase):
         self.assertEqual((mapping, missing), ({0: 3, 1: 0}, []))
         self.assertEqual(auto_map([0], [{"type": "ABS", "color": None}], self.SLOTS), ({}, [0]))
 
+    def test_identical_spools_follow_the_runout_order(self):
+        from ace.print_tools import auto_map
+        slots = [(0, "PLA", [0, 0, 0]), (3, "PLA", [0, 0, 0])]
+        pla = [{"type": "PLA", "color": [0, 0, 0]}]
+        self.assertEqual(auto_map([0], pla, slots)[0], {0: 0})
+        self.assertEqual(auto_map([0], pla, slots, {3: 0, 0: 1})[0], {0: 3})
+
     def test_wrong_material_is_reported_colour_is_not(self):
         from ace.print_tools import wrong_slots
         petg_black = [{"type": "PETG", "color": [0, 0, 0]}]

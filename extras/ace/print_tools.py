@@ -171,10 +171,12 @@ def color_distance(a, b):
     return sum((x - y) ** 2 for x, y in zip(a, b))
 
 
-def auto_map(used, filaments, slots):
+def auto_map(used, filaments, slots, rank=None):
     """K2 OpenHost's rule: each used tool goes to the slot with its material
-    (case ignored) and the closest colour, the lowest slot on a tie.
+    (case ignored) and the closest colour; on a tie the first in the runout
+    order (`rank`: {slot tool: position}, emptiest spool first), then the lowest slot.
     Returns ({tool: slot tool}, [tools with no slot of their material])."""
+    rank = rank or {}
     mapping, missing = {}, []
     for tool in used:
         if tool >= len(filaments):
@@ -184,7 +186,8 @@ def auto_map(used, filaments, slots):
         if not same:
             missing.append(tool)
             continue
-        mapping[tool] = min(same, key=lambda s: (color_distance(wanted["color"], s[2]), s[0]))[0]
+        mapping[tool] = min(same, key=lambda s: (color_distance(wanted["color"], s[2]),
+                                                 rank.get(s[0], len(rank)), s[0]))[0]
     return mapping, missing
 
 
@@ -204,7 +207,7 @@ def wrong_slots(used, filaments, mapping, slots):
     return problems
 
 
-def plan(used, filaments, slots, chosen=None):
+def plan(used, filaments, slots, chosen=None, rank=None):
     """The slot of each used tool and why: the one rule of the start macro
     (ACE_AUTO_TOOL_MAP) and of the preview (ACE_PRINT_INFO). `chosen` is the
     map picked for the file (slicer, Mainsail, Printbuddy) or None. A chosen
@@ -215,7 +218,7 @@ def plan(used, filaments, slots, chosen=None):
     redo = wrong_slots(used, filaments, mapping, slots) if chosen is not None else dict.fromkeys(used)
     auto = {}
     if filaments and redo:
-        auto, _ = auto_map(sorted(redo), filaments, slots)
+        auto, _ = auto_map(sorted(redo), filaments, slots, rank)
         mapping.update(auto)
     problems = wrong_slots(used, filaments, mapping, slots)
     by_tool = {s[0]: s for s in slots}
