@@ -214,6 +214,7 @@ class AceInstance:
         self._rfid_state_seen = {}  # slot -> rfid state of the last status this session
         self._tag_seen = set()  # slots whose current spool showed a tag (rfid 1/2) since it went in
         self._tag_pass_key = None  # runtime key 16 last written (None = unknown, e.g. after a reset)
+        self._absence_key = None   # runtime key 30: None = to write, else the value or "unsupported"
         self._profile_kept_loaded = set()  # emptied loaded slots whose profile waits for a new spool
         self._loaded_empty = {}  # loaded slot read empty -> (time, its inventory then)
         self._rfid_recheck_slots = set()  # inserted spools waiting for a tag re-query
@@ -3116,6 +3117,34 @@ class AceInstance:
         self.send_request(self.protocol.build_debug_request(
             "runtime_config", {"key": self.TAG_PASS_KEY, "value": want}), reply)
 
+    ABSENCE_KEY = 30
+    ABSENCE_MS = 5000   # firmware boot value 2000: a 2.3 s gap at the input stopped the assist mid-print
+
+    def _sync_absence_key(self):
+        """SV08: how long a slot's input sensor may read empty before the ACE stops the
+        feed assist (OpenACE f2325fa runtime key 30, RAM only: set again after every reset).
+        Older firmware refuses the key: then it is not asked again until the next reset."""
+        if self._absence_key is not None or self.firmware_update_active:
+            return
+        if self.reactor.monotonic() < getattr(self, "_absence_key_retry_at", 0):
+            return
+        want = self.ABSENCE_MS
+        self._absence_key = want
+        def reply(response):
+            response = response or {}
+            if response.get("code") == 0:
+                logging.info(f"ACE[{self.instance_num}]: input loss timeout {want} ms (runtime key 30)")
+            elif response.get("msg") == "invalid key or value":
+                self._absence_key = "unsupported"
+                logging.info(f"ACE[{self.instance_num}]: firmware has no runtime key 30,"
+                             f" input loss timeout stays 2000 ms")
+            else:
+                self._absence_key = None
+                self._absence_key_retry_at = self.reactor.monotonic() + 30.
+                logging.info(f"ACE[{self.instance_num}]: runtime key 30 = {want} refused: {response}")
+        self.send_request(self.protocol.build_debug_request(
+            "runtime_config", {"key": self.ABSENCE_KEY, "value": want}), reply)
+
     def _maybe_poll_telemetry(self):
         # SV08: OpenACE Jobs2r7 get_telemetry (dryer NTCs at 0.1 C, heater mode/duty, loop gap)
         info = getattr(self.serial_mgr, "device_info", None) or {}
@@ -3194,6 +3223,7 @@ class AceInstance:
             self._maybe_poll_telemetry()
             self._maybe_poll_tag_passes()
             self._sync_tag_pass_key()
+            self._sync_absence_key()
 
             # Restore pending feed assist after first successful heartbeat
             self._maybe_restore_pending_feed_assist()
@@ -3717,6 +3747,7 @@ class AceInstance:
         if not self._is_printing_or_paused():
             self._runtime_apply_until = self.reactor.monotonic() + self.RUNTIME_APPLY_HOLD_S
         self._tag_pass_key = None   # an ACE reset puts key 16 back to its boot value
+        self._absence_key = None    # and key 30 (a reflash may have added it)
         self.reactor.register_callback(
             lambda eventtime: (self.apply_runtime_settings(), self.capture_diagnostics("reconnected")),
             self.reactor.monotonic() + 5.0)

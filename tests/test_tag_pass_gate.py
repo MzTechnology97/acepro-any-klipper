@@ -73,6 +73,43 @@ class TagPassGateTests(unittest.TestCase):
         self.assertEqual(ace.send_request.call_args.args[0]["params"], {"tag_passes": 1})
 
 
+class AbsenceKeyTests(unittest.TestCase):
+    def make(self):
+        ace = make_ace()
+        ace._absence_key = None
+        ace._absence_key_retry_at = 0
+        ace.ABSENCE_KEY, ace.ABSENCE_MS = AceInstance.ABSENCE_KEY, AceInstance.ABSENCE_MS
+        return ace
+
+    def sync(self, ace, reply=None):
+        AceInstance._sync_absence_key(ace)
+        if reply is not None:
+            ace.send_request.call_args.args[1](reply)
+
+    def test_written_once(self):
+        ace = self.make()
+        self.sync(ace, {"code": 0})
+        self.sync(ace)
+        self.assertEqual(written(ace), [5000])
+        self.assertEqual(ace.send_request.call_args.args[0]["params"]["key"], 30)
+
+    def test_old_firmware_is_not_asked_again(self):
+        ace = self.make()
+        self.sync(ace, {"code": 1, "msg": "invalid key or value"})
+        ace.reactor.monotonic.return_value = 1000.
+        self.sync(ace)
+        self.assertEqual(written(ace), [5000])
+
+    def test_other_refusal_retried_after_30_s(self):
+        ace = self.make()
+        self.sync(ace, {"code": 1, "msg": "unavailable"})
+        self.sync(ace)
+        self.assertEqual(written(ace), [5000])
+        ace.reactor.monotonic.return_value = 131.
+        self.sync(ace)
+        self.assertEqual(written(ace), [5000, 5000])
+
+
 class TagSeenTrackingTests(unittest.TestCase):
     def status(self, ace, st, rfid):
         slots = [{"index": i, "status": ace.inventory[i]["status"], "rfid": 0} for i in range(4)]

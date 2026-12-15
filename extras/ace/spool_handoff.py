@@ -30,6 +30,9 @@ TICK_S = 0.4
 # load_retry_retract_length, the same as a normal load
 GEARS_PAST_SENSOR_MM = 40.0   # toolhead sensor -> well into the extruder gears
 MAX_TOOLHEAD_GAP_MM = 25.0    # toolhead sensor empty this long: the new tip did not arrive
+# with no gap seen, wait this much past the configured length: a tail pushed by the next
+# spool snakes in the tube (2026-12-15: joint at ~713 mm with 630 configured, paused as a break)
+TIGHT_JOINT_MARGIN_MM = 150.0
 # shortcut: fixed bound for the tail's way from the ACE input to the external sensor
 # (ACE + tube to the splitter, ~1 m on the SV08); make it a config option if a setup needs more
 SUSPEND_MAX_MM = 2000.0
@@ -395,9 +398,10 @@ def joint_step(h, tail, at_toolhead):
         h["sensor_at"] = h["gap_from"]
         h["arrived_at"] = tail
         h["gap_from"] = None
-    # a tight joint may never show a gap: then the measured external sensor ->
-    # toolhead sensor length tells where the sensor is
-    sensor = h["sensor_at"] if h["sensor_at"] is not None else h["rdm_to_toolhead"]
+    # a tight joint may never show a gap: then the configured external sensor ->
+    # toolhead sensor length, plus a margin, tells where the sensor is
+    sensor = (h["sensor_at"] if h["sensor_at"] is not None
+              else h["rdm_to_toolhead"] + TIGHT_JOINT_MARGIN_MM)
     if tail >= sensor + GEARS_PAST_SENSOR_MM and tail - h["arrived_at"] >= GEARS_PAST_SENSOR_MM:
         return "done"
     return None

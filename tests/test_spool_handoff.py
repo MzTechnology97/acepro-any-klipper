@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 from ace.config import ACE_INSTANCES, SENSOR_RDM
 from ace.runout_monitor import RunoutMonitor
 from ace.spool_handoff import (GEARS_PAST_SENSOR_MM, MAX_TOOLHEAD_GAP_MM, SUSPEND_MAX_MM,
-                               SpoolHandoff, joint_step)
+                               TIGHT_JOINT_MARGIN_MM, SpoolHandoff, joint_step)
 from test_chain_stats import make_spool
 
 
@@ -34,9 +34,19 @@ class TestJointStep(unittest.TestCase):
         self.assertIsNone(joint_step(h, 600.0 + MAX_TOOLHEAD_GAP_MM, False))
         self.assertEqual(joint_step(h, 600.0 + MAX_TOOLHEAD_GAP_MM + 1, False), "lost")
 
-    def test_tight_joint_uses_the_measured_length(self):
-        self.assertIsNone(joint_step(state(), 630.0 + GEARS_PAST_SENSOR_MM - 1, True))
-        self.assertEqual(joint_step(state(), 630.0 + GEARS_PAST_SENSOR_MM, True), "done")
+    def test_tight_joint_uses_the_configured_length_plus_margin(self):
+        end = 630.0 + TIGHT_JOINT_MARGIN_MM + GEARS_PAST_SENSOR_MM
+        self.assertIsNone(joint_step(state(), end - 1, True))
+        self.assertEqual(joint_step(state(), end, True), "done")
+
+    def test_late_gap_past_the_configured_length_is_still_the_joint(self):
+        # 2026-12-15: 630 configured, the joint reached the toolhead sensor at ~713 mm
+        h = state()
+        self.assertIsNone(joint_step(h, 670.0, True))   # used to be "done" here
+        joint_step(h, 713.0, False)
+        joint_step(h, 720.0, True)
+        self.assertEqual(h["sensor_at"], 713.0)
+        self.assertEqual(joint_step(h, 720.0 + GEARS_PAST_SENSOR_MM, True), "done")
 
 
 class TestStart(unittest.TestCase):
