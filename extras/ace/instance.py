@@ -3124,7 +3124,9 @@ class AceInstance:
             "runtime_config", {"key": self.TAG_PASS_KEY, "value": want}), reply)
 
     ABSENCE_KEY = 30
-    ABSENCE_MS = 5000   # firmware boot value 2000: a 2.3 s gap at the input stopped the assist mid-print
+    # Firmware boot value 2000, max 10000. A strand at rest can leave the sensor until the next
+    # push moves it, so this must outlast the gap between pushes (6.3 s seen: 5000 was too short).
+    ABSENCE_MS = 10000
 
     def _sync_absence_key(self):
         """SV08: how long a slot's input sensor may read empty before the ACE stops the

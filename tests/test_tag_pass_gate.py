@@ -90,7 +90,7 @@ class AbsenceKeyTests(unittest.TestCase):
         ace = self.make()
         self.sync(ace, {"code": 0})
         self.sync(ace)
-        self.assertEqual(written(ace), [5000])
+        self.assertEqual(written(ace), [10000])
         self.assertEqual(ace.send_request.call_args.args[0]["params"]["key"], 30)
 
     def test_old_firmware_is_not_asked_again(self):
@@ -98,16 +98,16 @@ class AbsenceKeyTests(unittest.TestCase):
         self.sync(ace, {"code": 1, "msg": "invalid key or value"})
         ace.reactor.monotonic.return_value = 1000.
         self.sync(ace)
-        self.assertEqual(written(ace), [5000])
+        self.assertEqual(written(ace), [10000])
 
     def test_other_refusal_retried_after_30_s(self):
         ace = self.make()
         self.sync(ace, {"code": 1, "msg": "unavailable"})
         self.sync(ace)
-        self.assertEqual(written(ace), [5000])
+        self.assertEqual(written(ace), [10000])
         ace.reactor.monotonic.return_value = 131.
         self.sync(ace)
-        self.assertEqual(written(ace), [5000, 5000])
+        self.assertEqual(written(ace), [10000, 10000])
 
 
 class TagSeenTrackingTests(unittest.TestCase):
