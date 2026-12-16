@@ -57,6 +57,11 @@ class SpoolHandoff:
     def is_active(self):
         return self.active is not None
 
+    def is_incoming(self, inst, slot):
+        """True while the handoff pushes this slot behind the old tail."""
+        h = self.active
+        return h is not None and h["inst"] is inst and h["slot"] == slot
+
     def status(self):
         h = self.active
         return {
@@ -71,7 +76,7 @@ class SpoolHandoff:
 
     # ------------------------------------------------------------------
     def on_input_loss(self, tool, inst, slot):
-        """The ACE confirmed tool's spool end at its input (2 s without filament).
+        """The ACE confirmed tool's spool end at its input.
         Its free tail is now dragged unassisted by the extruder through the tubes
         up to the external sensor: switch suspend_pin off until the next spool
         reaches that sensor. Left alone when it is already off (the user's choice)."""

@@ -2541,8 +2541,16 @@ class AceInstance:
             f" count {info.get('feed_assist_count')}")
 
     def _is_loaded_tool(self, idx):
-        return (self.manager is not None and self.manager.state.get(
-            "ace_current_index", -1) == self.tool_offset + idx)
+        """The slot feeding the toolhead: the current tool's, or the next spool's
+        while a handoff pushes it behind the old tail."""
+        return (self.manager is not None and (self.manager.state.get(
+            "ace_current_index", -1) == self.tool_offset + idx or self._is_handoff_spool(idx)))
+
+    def _is_handoff_spool(self, idx):
+        """True while a spool handoff pushes this slot: ace_current_index still names
+        the spool that ran out, until the joint is through the toolhead."""
+        handoff = getattr(getattr(self, "manager", None), "spool_handoff", None)
+        return handoff is not None and handoff.is_incoming(self, idx) is True
 
     def _note_loaded_empty(self, idx):
         """SV08: the loaded tool's slot reads empty: keep what it was, in case it is back
@@ -2699,8 +2707,7 @@ class AceInstance:
                         elif (new_status == AceSlotStateMachineState.READY.value
                                 and idx == getattr(self, "_assist_off_empty", -1)):
                             self._assist_off_empty = -1
-                            if (self.manager is not None and self.manager.state.get(
-                                    "ace_current_index", -1) == self.tool_offset + idx):
+                            if self._is_loaded_tool(idx):
                                 self._pending_feed_assist_restore = idx
                                 self._feed_assist_restore_attempts = 0
 
@@ -2820,8 +2827,7 @@ class AceInstance:
                         # one until a tagged spool brings its own. The loaded tool keeps it for
                         # endless spool (runout match) and loses it when a spool is inserted.
                         if old_status != new_status:
-                            loaded = (self.manager is not None and self.manager.state.get(
-                                "ace_current_index", -1) == self.tool_offset + idx)
+                            loaded = self._is_loaded_tool(idx)
                             if loaded:
                                 self._profile_kept_loaded.add(idx)
                             elif self._has_profile(idx):
@@ -3449,8 +3455,9 @@ class AceInstance:
                 f"ACE[{self.instance_num}]: feed assist on T{tool} stopped - the ACE lost the"
                 f" filament at its input (spool end or pulled strand)")
             return
-        # presence_absent on the loaded tool whose slot still reads full: the strand left the
-        # input sensor for 2 s and came back. The restore below skips a slot gone empty by then.
+        # presence_absent on the loaded tool (or the spool being handed off) whose slot still
+        # reads full: the strand left the input sensor and came back. The restore below skips a
+        # slot gone empty by then.
         now = self.reactor.monotonic()
         recent = [t for t in getattr(self, "_fa_auto_restores", []) if now - t < 120.0]
         if len(recent) >= 3:
@@ -3486,7 +3493,7 @@ class AceInstance:
 
     def _check_input_loss(self):
         """SV08: OpenACE fa_input_loss firmware keeps the last input loss it confirmed
-        while assisting (2 s without filament). Report each new one once."""
+        while assisting (_absence_key without filament). Report each new one once."""
         if "last_input_loss" not in self._info:
             return   # firmware without it, or a long reply that left it out
         loss = self._info.get("last_input_loss")
@@ -3496,9 +3503,11 @@ class AceInstance:
         if prev == "unset" or key is None or key == prev:
             return   # first sample after connecting is history, not news
         self._record_stat("input_losses")
+        absent_ms = getattr(self, "_absence_key", None)
+        absent_s = (absent_ms if isinstance(absent_ms, int) else 2000) / 1000.
         self.gcode.respond_info(
             f"ACE[{self.instance_num}]: the ACE lost T{self.tool_offset + key[0]}'s filament"
-            f" at its input while assisting (no filament for 2 s)")
+            f" at its input while assisting (no filament for {absent_s:g} s)")
         self.capture_diagnostics("input loss")
         handoff = getattr(self.manager, "spool_handoff", None)
         if handoff is not None:
@@ -3572,7 +3581,8 @@ class AceInstance:
                     )
                 except Exception:
                     expected_ace, expected_slot = None, -1
-            if expected_ace is not self or expected_slot != slot:
+            if ((expected_ace is not self or expected_slot != slot)
+                    and not self._is_handoff_spool(slot)):
                 self.gcode.respond_info(
                     f"ACE[{self.instance_num}]: NOT restoring feed assist on "
                     f"slot {slot} - it does not belong to the current tool "
@@ -3716,7 +3726,8 @@ class AceInstance:
                         )
                     except Exception:
                         expected_ace, expected_slot = None, -1
-                if expected_ace is not self or expected_slot != slot:
+                if ((expected_ace is not self or expected_slot != slot)
+                        and not self._is_handoff_spool(slot)):
                     self.gcode.respond_info(
                         f"ACE[{self.instance_num}]: NOT restoring feed assist "
                         f"on slot {slot} - it does not belong to the current "

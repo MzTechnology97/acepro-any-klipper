@@ -12,7 +12,7 @@ def make_ace(loaded=-1):
     ace.reactor.monotonic.return_value = 100.0
     ace._loaded_empty = {}
     for name in ("_clear_profile", "_has_profile", "_clear_rfid_fields", "_is_loaded_tool",
-                 "_note_loaded_empty", "_loaded_blip_return"):
+                 "_note_loaded_empty", "_loaded_blip_return", "_is_handoff_spool"):
         getattr(ace, name).side_effect = (lambda n: lambda *a: getattr(AceInstance, n)(ace, *a))(name)
     ace._rfid_hold_empty.return_value = False
     ace._rfid_job_token = None
@@ -71,6 +71,17 @@ class SlotProfileClearTests(unittest.TestCase):
                          ("ready", "PETG", "petg", "A00-K0", True))
         self.assertEqual(ace._profile_kept_loaded, set())
         ace.manager.spool_remaining.on_spool_inserted.assert_not_called()
+
+    def test_spool_being_handed_off_back_at_once_is_the_same_spool(self):
+        ace = make_ace(loaded=3)
+        ace.manager.spool_handoff.is_incoming.side_effect = lambda inst, slot: slot == 1
+        ace._feed_assist_index = 1
+        ace._stop_assist_on_empty.side_effect = lambda i: setattr(ace, "_assist_off_empty", i)
+        status(ace, "empty")
+        ace.reactor.monotonic.return_value = 103.0
+        status(ace, "ready")
+        self.assertEqual(ace.inventory[1]["filament_id"], "petg")
+        self.assertEqual(ace._pending_feed_assist_restore, 1)   # pushed again
 
     def test_unloaded_slot_back_at_once_is_a_new_spool(self):
         ace = make_ace(loaded=-1)

@@ -3,6 +3,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from ace.config import ACE_INSTANCES, SENSOR_RDM
+from ace.instance import AceInstance
 from ace.runout_monitor import RunoutMonitor
 from ace.spool_handoff import (GEARS_PAST_SENSOR_MM, MAX_TOOLHEAD_GAP_MM, SUSPEND_MAX_MM,
                                TIGHT_JOINT_MARGIN_MM, SpoolHandoff, joint_step)
@@ -157,6 +158,70 @@ class TestStuckToolheadSensor(unittest.TestCase):
         mon._rdm_empty_e = None
         self.assertFalse(mon._check_toolhead_sensor_stuck(0, True))
         mon._queue_event.assert_not_called()
+
+
+class TestAssistLostDuringHandoff(unittest.TestCase):
+    """2026-12-16: the new spool's strand left the ACE input for 5 s and came back 20 ms
+    after the ACE had stopped the assist. ace_current_index still named the empty spool,
+    so the assist stayed off and the print paused."""
+
+    def make(self, phase="assist", on_handoff=True):
+        inst = AceInstance.__new__(AceInstance)
+        inst.instance_num = 0
+        inst._feed_assist_index = 0
+        inst._feed_assist_restore_attempts = 0
+        inst._feed_assist_topology_position = None
+        inst._pending_feed_assist_restore = -1
+        inst._device_status_seen = True
+        inst._is_slot_empty = Mock(return_value=False)
+        inst._manager_owns_assist_state = Mock(return_value=False)
+        inst._manager_toolchange_in_progress = Mock(return_value=False)
+        for name in ("capture_diagnostics", "_record_stat", "gcode", "serial_mgr", "protocol",
+                     "wait_ready", "send_request", "reactor"):
+            setattr(inst, name, Mock())
+        inst.reactor.monotonic.return_value = 100.0
+        manager = Mock()
+        manager.state.get.side_effect = lambda k, d=None: 3 if k == "ace_current_index" else d
+        handoff = SpoolHandoff(manager, True, 630.0)
+        if on_handoff:
+            handoff.active = {"inst": inst, "slot": 0, "phase": phase}
+        manager.spool_handoff = handoff
+        return inst, manager
+
+    def drop(self, inst, manager):
+        off = {"phase": "off", "last_stop_reason": "presence_absent"}
+        with patch("ace.instance.INSTANCE_MANAGERS", {0: manager}), \
+                patch("ace.instance.get_ace_instance_and_slot_for_tool", return_value=(inst, 3)):
+            inst._reconcile_reported_feed_assist(0, off)
+            inst._reconcile_reported_feed_assist(0, off)
+            inst._maybe_restore_pending_feed_assist()
+
+    def test_assist_restarts_on_the_incoming_spool(self):
+        inst, manager = self.make()
+        self.drop(inst, manager)
+        inst.protocol.build_start_feed_assist_request.assert_called_once_with(0)
+        inst.send_request.assert_called_once()
+
+    def test_real_end_of_the_incoming_spool_is_not_pushed(self):
+        inst, manager = self.make()
+        inst._is_slot_empty.return_value = True
+        self.drop(inst, manager)
+        inst.send_request.assert_not_called()
+
+    def test_without_a_handoff_the_other_slot_stays_off(self):
+        inst, manager = self.make(on_handoff=False)
+        self.drop(inst, manager)
+        inst.send_request.assert_not_called()
+
+    def test_handoff_stopped_before_the_restore_drops_it(self):
+        inst, manager = self.make()
+        inst._pending_feed_assist_restore = 0
+        manager.spool_handoff.active = None
+        with patch("ace.instance.INSTANCE_MANAGERS", {0: manager}), \
+                patch("ace.instance.get_ace_instance_and_slot_for_tool", return_value=(inst, 3)):
+            inst._maybe_restore_pending_feed_assist()
+        inst.send_request.assert_not_called()
+        self.assertEqual(inst._feed_assist_index, -1)
 
 
 class TestAssistOffOnEmpty(unittest.TestCase):
