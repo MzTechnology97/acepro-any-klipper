@@ -63,7 +63,7 @@ class EndlessSpool:
         Get the current endless spool match mode from persistent storage.
 
         Returns:
-            str: "exact" (material + color), "material" (material only),
+            str: "exact" (material + color + brand), "material" (material only),
                  or "next" (first ready spool regardless of material/color)
         """
         mode = self.manager.state.get("ace_endless_spool_match_mode", "exact")
@@ -159,11 +159,12 @@ class EndlessSpool:
 
     def find_exact_match(self, current_tool):
         """
-        Find next spool with matching material and optionally color.
+        Find next spool with matching material and optionally color and brand.
 
         Match mode (configurable via ace_endless_spool_match_mode):
-        - "exact": Match both material AND color (default)
-        - "material": Match material only, ignore color
+        - "exact": Match material, color AND brand (default); a slot without a
+          brand matches only another one without
+        - "material": Match material only, ignore color and brand
 
         Searches all slots in all instances, starting from the next tool
         and wrapping around.
@@ -272,6 +273,11 @@ class EndlessSpool:
                         f"got RGB({cand_color[0]},{cand_color[1]},{cand_color[2]}))"
                     )
                     continue
+                if self._brand_key(cand_inv) != self._brand_key(current_inv):
+                    logging.info(
+                        f"ACE: {slot_label(candidate_tool)} skipped - brand mismatch "
+                        f"(want '{current_inv.get('brand') or ''}', got '{cand_inv.get('brand') or ''}')")
+                    continue
 
             logging.info(
                 f"ACE: Match found: {slot_label(current_tool)} → {slot_label(candidate_tool)}"
@@ -305,13 +311,11 @@ class EndlessSpool:
             return None
         return ace.inventory[local_slot]
 
-    @staticmethod
-    def _identical(a, b):
-        """Same known material and same colour (K2 _identical_key)."""
-        material = (a.get("material") or "").strip().lower()
-        return (material not in ("", "unknown")
-                and material == (b.get("material") or "").strip().lower()
-                and list(a.get("color") or []) == list(b.get("color") or []))
+    @classmethod
+    def _identical(cls, a, b):
+        """Same known material, same colour and same brand (K2 _identical_key)."""
+        key = cls._identical_key(a)
+        return key is not None and key == cls._identical_key(b)
 
     def _print_active(self):
         print_stats = self.printer.lookup_object("print_stats", None)
@@ -415,11 +419,16 @@ class EndlessSpool:
         return clean
 
     @staticmethod
-    def _identical_key(inv):
+    def _brand_key(inv):
+        """Brand as compared: "Bambu Lab" and "Bambulab" are one; "" when the slot has none."""
+        return "".join(c for c in str((inv or {}).get("brand") or "").casefold() if c.isalnum())
+
+    @classmethod
+    def _identical_key(cls, inv):
         material = ((inv or {}).get("material") or "").strip().lower()
         if material in ("", "unknown"):
             return None
-        return material, tuple((inv or {}).get("color") or ())
+        return material, tuple((inv or {}).get("color") or ()), cls._brand_key(inv)
 
     def _ready_slots(self):
         """(tool, inventory) of every slot holding a ready spool."""
@@ -460,7 +469,7 @@ class EndlessSpool:
             if key is not None:
                 groups.setdefault(key, []).append(tool)
         out = []
-        for (material, color), tools in sorted(groups.items()):
+        for (material, color, _brand), tools in sorted(groups.items()):
             if len(tools) < 2:
                 continue
             ordered, strategy = self._ordered(tools)

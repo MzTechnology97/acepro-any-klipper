@@ -49,6 +49,22 @@ class TestRunoutOrder(unittest.TestCase):
         status = self.es.runout_status()
         self.assertEqual(status["sequence"], [1, 2, 0])   # slot order from the loaded spool on
 
+    def test_other_brand_is_not_the_same_spool(self):
+        # 2026-12-17: a CC3D PBT stored as PETG followed a SUNLU PETG of the same colour
+        inv = ACE_INSTANCES[0].inventory
+        inv[0]["brand"], inv[1]["brand"], inv[2]["brand"] = "Bambulab", "Bambu Lab", "CC3D"
+        self.es.set_runout_order([3, 0, 2, 1])
+        self.assertEqual(self.es.runout_status()["chain"], [0])
+        self.assertEqual(self.es.find_exact_match(1), 0)
+        self.assertFalse(self.es._identical(inv[1], inv[2]))
+        self.assertEqual([g["slots"] for g in self.es.runout_groups() if g["material"] == "PLA"], [[0, 1]])
+        inv[0]["status"] = "empty"
+        self.assertEqual(self.es.find_exact_match(1), -1)
+        self.es.set_chain(1, [0])                      # nothing ready in the chain: same rule
+        self.assertEqual(self.es.find_exact_match(1), -1)
+        self.es.set_chain(1, [2])                      # an explicit chain is the user's choice
+        self.assertEqual(self.es.find_exact_match(1), 2)
+
     def test_manual_order_needs_the_whole_group(self):
         self.es.set_chain(5, [6])
         self.es.set_runout_order([2, 0])               # T1 missing: still automatic

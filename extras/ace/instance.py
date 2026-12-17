@@ -2808,10 +2808,12 @@ class AceInstance:
                         if old_status != new_status:
                             self._note_loaded_empty(idx)   # before the fields below are dropped
                         updated_rfid = False
+                        # the runout of the loaded tool still has to match its brand
+                        if not (idx in self._profile_kept_loaded or self._is_loaded_tool(idx)):
+                            self.inventory[idx].pop("brand", None)
                         # Clear all optional RFID fields
                         for key in [
                             "sku",
-                            "brand",
                             "icon_type",
                             "extruder_temp",
                             "hotbed_temp",

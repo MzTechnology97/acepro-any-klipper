@@ -694,8 +694,8 @@ When a runout is detected, the driver finds a compatible spool and switches to i
 
 | Mode | Matches |
 |---|---|
-| `exact` (default) | Same material **and** colour |
-| `material` | Same material, any colour |
+| `exact` (default) | Same material, colour **and** brand (a slot without a brand only matches another one without) |
+| `material` | Same material, any colour or brand |
 | `next` | First ready spool in order |
 
 Spools with no material label are `Unknown` and **never** match each other. Label spools with `ACE_SET_SLOT` for safe endless spool.

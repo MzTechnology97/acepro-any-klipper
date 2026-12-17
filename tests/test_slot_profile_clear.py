@@ -51,8 +51,12 @@ class SlotProfileClearTests(unittest.TestCase):
 
     def test_loaded_tool_keeps_profile_until_a_new_spool(self):
         ace = make_ace(loaded=1)
+        ace.inventory[1]["brand"] = "SUNLU"
         status(ace, "empty")
         self.assertEqual(ace.inventory[1]["material"], "PETG")   # endless spool still matches it
+        ace.manager.state.get.side_effect = lambda k, d=None: d   # unloaded during the swap
+        status(ace, "empty")
+        self.assertEqual(ace.inventory[1]["brand"], "SUNLU")      # a retry still needs the brand
         ace.reactor.monotonic.return_value = 100.0 + AceInstance.SPOOL_BLIP_S + 1
         status(ace, "ready")
         self.assertEqual(ace.inventory[1]["material"], "Unknown")
