@@ -51,7 +51,14 @@ LOGIC_VAR = "ace_logic"
 EXTERNAL_SPOOL_VAR = "ace_external_spool"
 RFID_SYNC_VAR = "ace_rfid_sync"
 LOGIC_SWITCHES = ("spool_handoff", "stall_pause", "prefer_loaded", "auto_unload", "orbiter_first",
-                  "slot_pa")
+                  "slot_pa", "orbiter_follow")
+# Untested switches start OFF (every other switch defaults ON).
+LOGIC_DEFAULT_OFF = ("orbiter_follow",)
+# Unload: extra extruder retract + ACE pull rounds while the filament is still at the toolhead.
+UNLOAD_RETRIES = 2
+# orbiter_follow: the ACE unwinds what the extruder has already retracted, in steps of this.
+FOLLOW_STEP_MM = 5.0
+FOLLOW_POLL_S = 0.05
 from .idle_assist import IdleFeedAssist
 from .moonraker_lane_sync import MoonrakerLaneSyncAdapter
 from .filament_library import (
@@ -495,7 +502,7 @@ class AceManager:
             return bool(saved[name])
         if name == "spool_handoff":
             return bool(self.ace_config.get("spool_handoff", False))
-        return True
+        return name not in LOGIC_DEFAULT_OFF
 
     def external_tool(self):
         """K2-OpenHost: the external spool is the slot after the last ACE slot (T4 with one ACE)."""
@@ -1518,10 +1525,30 @@ class AceManager:
                 ace_inst._retract(local_slot, length=retract_length, speed=retract_speed,
                                   on_retract_started=start_extruder)
             if not extruder_started:  # orbiter_first, or the ACE had nothing to pull (slot empty)
-                start_extruder()
+                follow = (self._start_retract_follower(ace_inst, local_slot)
+                          if not ace_follows and self.logic("orbiter_follow") else None)
+                try:
+                    start_extruder()
+                    self._wait_toolhead_move_finished()
+                finally:
+                    if follow is not None:
+                        self.gcode.respond_info(
+                            f"ACE[{instance_num}]: slot {local_slot} followed the extruder "
+                            f"retract, {follow():.0f} mm unwound (orbiter_follow)")
 
             ace_inst.wait_ready()
             self._wait_toolhead_move_finished()
+            # 2026-12-18: did the extruder really pull the filament out? (11:57 unload:
+            # the ACE then pulled 1.3 m and the splitter sensor never cleared)
+            if ace_follows:
+                pass  # the ACE pulled too: the sensor says nothing about the extruder alone
+            elif self.get_instant_switch_state(SENSOR_TOOLHEAD):
+                self.gcode.respond_info(
+                    f"ACE: after the {retract_length:.0f} mm extruder retract the toolhead sensor "
+                    f"STILL sees filament: the extruder did not pull it out (gears slipping?)")
+            else:
+                self.gcode.respond_info(
+                    f"ACE: after the {retract_length:.0f} mm extruder retract the toolhead sensor is clear")
 
             max_status_wait = 5.0  # Max 5 seconds to wait for status update
             status_check_start = self.reactor.monotonic()
@@ -1553,6 +1580,48 @@ class AceManager:
                 f"ACE: Warning - current tool {current_tool} has no instance, "
                 f"cannot coordinate ACE retraction"
             )
+
+    def _extruder_pos(self):
+        """Filament the extruder has really moved (not the queued moves)."""
+        toolhead = self.printer.lookup_object("toolhead")
+        mcu = self.printer.lookup_object("mcu")
+        return toolhead.get_extruder().find_past_position(
+            mcu.estimated_print_time(self.reactor.monotonic()))
+
+    def _start_retract_follower(self, ace_inst, slot):
+        """orbiter_follow (2026-12-18, idea from AFC #942): while the extruder retracts,
+        the ACE unwinds only what the extruder has already retracted, in FOLLOW_STEP_MM
+        steps. It never pulls ahead of the gears (tangle switch, 12-02) and never holds
+        the filament still against them (an idle ACE brakes the retract).
+        Returns stop(), which ends the following and gives the mm unwound."""
+        st = {"base": self._extruder_pos(), "unwound": 0.0, "busy_until": 0.0}
+        speed = ace_inst.retract_speed
+
+        def answered(response, step):
+            if not (response and response.get("code") == 0 and response.get("msg") != "FORBIDDEN"):
+                st["unwound"] -= step  # refused: the deficit is sent again at the next poll
+                st["busy_until"] = 0.0
+
+        def poll(eventtime):
+            if eventtime < st["busy_until"] or not ace_inst.is_ready():
+                return eventtime + FOLLOW_POLL_S
+            step = int(st["base"] - self._extruder_pos() - st["unwound"])
+            if step >= FOLLOW_STEP_MM:
+                # counted when sent, so a late reply can never send the same mm twice;
+                # the reply comes before the move ends: no new step until it can be done
+                st["unwound"] += step
+                st["busy_until"] = eventtime + step / speed + 0.3
+                ace_inst.send_request(
+                    ace_inst.protocol.build_unwind_filament_request(slot, step, int(round(speed))),
+                    lambda response, step=step: answered(response, step))
+            return eventtime + FOLLOW_POLL_S
+
+        timer = self.reactor.register_timer(poll, self.reactor.monotonic() + FOLLOW_POLL_S)
+
+        def stop():
+            self.reactor.unregister_timer(timer)
+            return st["unwound"]
+        return stop
 
     def _wait_toolhead_move_finished(self):
         toolhead = self.printer.lookup_object('toolhead')
@@ -1998,34 +2067,47 @@ class AceManager:
                     # filament and braking the extruder). The ACE then pulls the rest below.
                     # orbiter_first: the Orbiter pulls the filament out of its gears alone,
                     # the ACE pulls only below (2026-12-02: the tangle switch kept tripping).
-                    self.execute_coordinated_retraction(
-                        abs(retract_length), retract_speed, retract_speed * 60, tool_index,
-                        ace_follows=not self.logic("orbiter_first"))
-                    self._wait_toolhead_move_finished()
+                    # 2026-12-18 (as AFC #895): when the pull fails with the filament still
+                    # at the toolhead and the splitter, extruder retract + ACE pull again.
+                    for attempt in range(UNLOAD_RETRIES + 1):
+                        if attempt:
+                            self.gcode.respond_info(
+                                f"ACE: T{tool_index} is still in the toolhead after the ACE pull - "
+                                f"retry {attempt}/{UNLOAD_RETRIES}: extruder retract and ACE pull again")
+                        self.execute_coordinated_retraction(
+                            abs(retract_length), retract_speed, retract_speed * 60, tool_index,
+                            ace_follows=not self.logic("orbiter_first"))
+                        self._wait_toolhead_move_finished()
 
-                    # Start ACE retraction — use the RDM early stop only when the
-                    # RDM actually sees filament right now.  Its callback stops the
-                    # retract on the first CLEAR sample, so an RDM that is already
-                    # clear here would truncate the pull to nothing but the
-                    # overshoot and report success with the bowden still loaded.
-                    # Same precondition the toolhead-clear call site and Case 3 of
-                    # _identify_and_unload_by_cycling apply.
-                    if self.has_rdm_sensor() and self.get_instant_switch_state(SENSOR_RDM):
-                        unload_ok = instance.rmd_triggered_unload_slot(
-                            self, local_slot,
-                            length=parkposition_to_toolhead_length + retract_length,
-                            overshoot_length=instance.rdm_overshoot_length
-                        )
-                    elif self.has_rdm_sensor():
-                        unload_ok = self._rdm_already_clear(instance, local_slot, tool_index, was_parked)
-                    else:
-                        unload_ok = instance._smart_unload_slot(
-                            local_slot,
-                            length=parkposition_to_toolhead_length + retract_length,
-                        )
+                        # Start ACE retraction — use the RDM early stop only when the
+                        # RDM actually sees filament right now.  Its callback stops the
+                        # retract on the first CLEAR sample, so an RDM that is already
+                        # clear here would truncate the pull to nothing but the
+                        # overshoot and report success with the bowden still loaded.
+                        # Same precondition the toolhead-clear call site and Case 3 of
+                        # _identify_and_unload_by_cycling apply.
+                        if self.has_rdm_sensor() and self.get_instant_switch_state(SENSOR_RDM):
+                            unload_ok = instance.rmd_triggered_unload_slot(
+                                self, local_slot,
+                                length=parkposition_to_toolhead_length + retract_length,
+                                overshoot_length=instance.rdm_overshoot_length
+                            )
+                        elif self.has_rdm_sensor():
+                            unload_ok = self._rdm_already_clear(instance, local_slot, tool_index, was_parked)
+                        else:
+                            unload_ok = instance._smart_unload_slot(
+                                local_slot,
+                                length=parkposition_to_toolhead_length + retract_length,
+                            )
 
-                    # Wait for extruder to finish
-                    self._wait_toolhead_move_finished()
+                        # Wait for extruder to finish
+                        self._wait_toolhead_move_finished()
+                        # Only when the filament demonstrably did not leave the head: a stuck
+                        # splitter lever with the toolhead clear would pull 1.3 m more each time.
+                        if unload_ok or not (self.has_rdm_sensor()
+                                             and self.get_instant_switch_state(SENSOR_RDM)
+                                             and self.get_instant_switch_state(SENSOR_TOOLHEAD)):
+                            break
 
                 if unload_ok and self.is_filament_path_free_instant():
                     self.state.set("ace_filament_pos", FILAMENT_STATE_BOWDEN)

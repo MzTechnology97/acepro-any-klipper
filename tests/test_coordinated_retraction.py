@@ -16,6 +16,8 @@ def run(retract, ace_follows=True):
     mgr._wait_toolhead_move_finished = lambda: log.append("wait moves")
     mgr.reactor = Mock()
     mgr.reactor.monotonic = Mock(return_value=0.0)
+    mgr.logic = lambda name: False
+    mgr.get_instant_switch_state = lambda sensor: False
     ace = Mock()
     ace._feed_assist_index = -1
     ace.inventory = [{"status": "ready"}] * 4

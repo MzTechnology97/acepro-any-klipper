@@ -40,6 +40,7 @@ class TestSetLogic(unittest.TestCase):
         self.assertIs(manager.logic("auto_unload"), False)   # saved value
         self.assertIs(manager.logic("stall_pause"), True)    # default on
         self.assertIs(manager.logic("spool_handoff"), True)  # from the config
+        self.assertIs(manager.logic("orbiter_follow"), False)  # untested: starts off
 
 
 if __name__ == "__main__":
