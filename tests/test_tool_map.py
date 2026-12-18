@@ -234,6 +234,19 @@ class TestAutoMap(unittest.TestCase):
         self.assertEqual(auto_map([0], pla, slots)[0], {0: 0})
         self.assertEqual(auto_map([0], pla, slots, {3: 0, 0: 1})[0], {0: 3})
 
+    def test_same_colour_prefers_the_sliced_preset_then_brand(self):
+        from ace.print_tools import auto_map
+        # 12-18: SUNLU PETG sliced, CC3D PBT (profile PETG) in the lower slot was chosen
+        slots = [(1, "PETG", [0, 0, 0], "CC3D", "UsgkxYls"), (2, "PETG", [0, 0, 0], "SUNLU", "UIgX1sPk")]
+        sunlu = {"type": "PETG", "color": [0, 0, 0], "vendor": "SUNLU", "orca_id": "UIgX1sPk"}
+        self.assertEqual(auto_map([0], [sunlu], slots)[0], {0: 2})
+        self.assertEqual(auto_map([0], [dict(sunlu, orca_id="")], slots)[0], {0: 2})
+        self.assertEqual(auto_map([0], [dict(sunlu, vendor="Sunlu ", orca_id="")], slots)[0], {0: 2})
+        self.assertEqual(auto_map([0], [{"type": "PETG", "color": [0, 0, 0]}], slots)[0], {0: 1})
+        # colour still comes first
+        grey = [(1, "PETG", [0, 0, 0], "CC3D", ""), (2, "PETG", [128, 128, 128], "SUNLU", "UIgX1sPk")]
+        self.assertEqual(auto_map([0], [sunlu], grey)[0], {0: 1})
+
     def test_wrong_material_is_reported_colour_is_not(self):
         from ace.print_tools import wrong_slots
         petg_black = [{"type": "PETG", "color": [0, 0, 0]}]

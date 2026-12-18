@@ -35,6 +35,8 @@ FLUSH_MULTIPLIER = re.compile(r'^;\s*flush_multiplier\s*=\s*(.+?)\s*$', re.M)
 PA_ENABLED = re.compile(r'^;\s*enable_pressure_advance\s*=\s*(.+?)\s*$', re.M)
 PA_VALUES = re.compile(r'^;\s*pressure_advance\s*=\s*(.+?)\s*$', re.M)
 FILAMENT_NAME = re.compile(r'^;\s*filament_settings_id\s*=\s*(.+?)\s*$', re.M)
+FILAMENT_VENDOR = re.compile(r'^;\s*filament_vendor\s*=\s*(.+?)\s*$', re.M)
+FILAMENT_IDS = re.compile(r'^;\s*filament_ids\s*=\s*(.+?)\s*$', re.M)
 # colours further apart than this get a "colour differs" note (never a block)
 COLOR_WARN_DISTANCE = 3 * 48 ** 2
 TOOL_LINE = re.compile(r'^[ \t]*T(\d+)(?=[ \t;]|$)', re.M)
@@ -145,14 +147,27 @@ def slicer_filaments(path):
     colours = colours[-1].split(';') if colours else []
     names = FILAMENT_NAME.findall(text)
     names = [n.strip().strip('"') for n in names[-1].split(';')] if names else []
+    vendors, ids = (_split(rx.findall(text)) for rx in (FILAMENT_VENDOR, FILAMENT_IDS))
     return [{"type": kind.strip(), "color": hex_to_rgb(colours[i]) if i < len(colours) else None,
-             "name": names[i] if i < len(names) else ""}
+             "name": names[i] if i < len(names) else "",
+             "vendor": vendors[i] if i < len(vendors) else "",
+             "orca_id": ids[i] if i < len(ids) else ""}
             for i, kind in enumerate(types[-1].split(';'))]
 
 
+def _split(found):
+    """The last `; key = a;b` line of a file as ["a", "b"]."""
+    return [v.strip().strip('"') for v in found[-1].split(';')] if found else []
+
+
+def brand_key(value):
+    """Brand as compared: "Bambu Lab" and "Bambulab" are one."""
+    return "".join(c for c in str(value or "").casefold() if c.isalnum())
+
+
 def ready_slots():
-    """[(tool, material, [r, g, b])] for every ACE slot that could feed now;
-    material "" when the spool's is not known."""
+    """[(tool, material, [r, g, b], brand, OrcaSlicer filament_id)] for every
+    ACE slot that could feed now; material "" when the spool's is not known."""
     first = get_tool_offset(0)
     slots = []
     for tool in range(first, first + len(ACE_INSTANCES) * SLOTS_PER_ACE):
@@ -161,7 +176,8 @@ def ready_slots():
         instance_num = get_instance_from_tool(tool)
         inventory = ACE_INSTANCES[instance_num].inventory[get_local_slot(tool, instance_num)]
         material = str(inventory.get("material") or "").strip()
-        slots.append((tool, "" if material.lower() == "unknown" else material, inventory.get("color")))
+        slots.append((tool, "" if material.lower() == "unknown" else material, inventory.get("color"),
+                      inventory.get("brand") or "", inventory.get("orca_filament_id") or ""))
     return slots
 
 
@@ -173,7 +189,8 @@ def color_distance(a, b):
 
 def auto_map(used, filaments, slots, rank=None):
     """K2 OpenHost's rule: each used tool goes to the slot with its material
-    (case ignored) and the closest colour; on a tie the first in the runout
+    (case ignored) and the closest colour; on a tie the spool of the sliced
+    OrcaSlicer preset, then of the sliced brand, then the first in the runout
     order (`rank`: {slot tool: position}, emptiest spool first), then the lowest slot.
     Returns ({tool: slot tool}, [tools with no slot of their material])."""
     rank = rank or {}
@@ -187,8 +204,19 @@ def auto_map(used, filaments, slots, rank=None):
             missing.append(tool)
             continue
         mapping[tool] = min(same, key=lambda s: (color_distance(wanted["color"], s[2]),
+                                                 _other_filament(wanted, s),
                                                  rank.get(s[0], len(rank)), s[0]))[0]
     return mapping, missing
+
+
+def _other_filament(wanted, slot):
+    """0 the sliced OrcaSlicer preset, 1 the sliced brand, 2 another spool."""
+    brand, orca_id = (slot[3], slot[4]) if len(slot) > 4 else ("", "")
+    if orca_id and orca_id == wanted.get("orca_id"):
+        return 0
+    if brand_key(brand) and brand_key(brand) == brand_key(wanted.get("vendor")):
+        return 1
+    return 2
 
 
 def wrong_slots(used, filaments, mapping, slots):
