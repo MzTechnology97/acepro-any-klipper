@@ -12,8 +12,11 @@ def make_ace(loaded=-1):
     ace.reactor.monotonic.return_value = 100.0
     ace._loaded_empty = {}
     for name in ("_clear_profile", "_has_profile", "_clear_rfid_fields", "_is_loaded_tool",
-                 "_note_loaded_empty", "_loaded_blip_return", "_is_handoff_spool"):
+                 "_note_loaded_empty", "_loaded_blip_return", "_is_handoff_spool",
+                 "_rdm_reads_filament", "_track_loaded_empty_rdm"):
         getattr(ace, name).side_effect = (lambda n: lambda *a: getattr(AceInstance, n)(ace, *a))(name)
+    ace.manager.has_rdm_sensor.return_value = True
+    ace.manager.get_switch_state.return_value = False   # external sensor clear
     ace._rfid_hold_empty.return_value = False
     ace._rfid_job_token = None
     ace._assist_off_empty = -1
@@ -86,6 +89,28 @@ class SlotProfileClearTests(unittest.TestCase):
         status(ace, "ready")
         self.assertEqual(ace.inventory[1]["filament_id"], "petg")
         self.assertEqual(ace._pending_feed_assist_restore, 1)   # pushed again
+
+    def test_loaded_tool_back_late_with_external_sensor_held_is_the_same_spool(self):
+        ace = make_ace(loaded=1)
+        ace.manager.get_switch_state.return_value = True   # strand still at the external sensor
+        status(ace, "empty")
+        ace.reactor.monotonic.return_value = 100.0 + AceInstance.SPOOL_BLIP_S + 15
+        status(ace, "empty")
+        status(ace, "ready")
+        self.assertEqual(ace.inventory[1]["filament_id"], "petg")
+        ace.manager.spool_remaining.on_spool_inserted.assert_not_called()
+
+    def test_loaded_tool_back_late_after_external_sensor_cleared_is_a_new_spool(self):
+        ace = make_ace(loaded=1)
+        ace.manager.get_switch_state.return_value = True
+        status(ace, "empty")
+        ace.manager.get_switch_state.return_value = False  # the tail went past it
+        status(ace, "empty")
+        ace.manager.get_switch_state.return_value = True   # the next spool reached it
+        ace.reactor.monotonic.return_value = 100.0 + AceInstance.SPOOL_BLIP_S + 15
+        status(ace, "ready")
+        self.assertEqual(ace.inventory[1]["material"], "Unknown")
+        ace.manager.spool_remaining.on_spool_inserted.assert_called_once_with(1)
 
     def test_unloaded_slot_back_at_once_is_a_new_spool(self):
         ace = make_ace(loaded=-1)

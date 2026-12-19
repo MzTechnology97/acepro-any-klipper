@@ -2556,17 +2556,32 @@ class AceInstance:
         """SV08: the loaded tool's slot reads empty: keep what it was, in case it is back
         at once (a taut strand lifts the input sensor; a spool end does not come back)."""
         if self._is_loaded_tool(idx):
-            self._loaded_empty[idx] = (self.reactor.monotonic(), dict(self.inventory[idx]))
+            self._loaded_empty[idx] = [self.reactor.monotonic(), dict(self.inventory[idx]),
+                                       self._rdm_reads_filament()]
+
+    def _rdm_reads_filament(self):
+        mgr = self.manager
+        return bool(mgr is not None and mgr.has_rdm_sensor() and mgr.get_switch_state(SENSOR_RDM))
+
+    def _track_loaded_empty_rdm(self):
+        """A spool end drags its tail past the external sensor: once that sensor reads
+        empty, the loaded slot's return is no longer proof of the same spool."""
+        if any(e[2] for e in self._loaded_empty.values()) and not self._rdm_reads_filament():
+            for e in self._loaded_empty.values():
+                e[2] = False
 
     def _loaded_blip_return(self, idx, old_status, new_status):
-        """The loaded tool's slot is not empty again within SPOOL_BLIP_S and is still
-        loaded: the same spool, nobody swaps one that fast. Returns its saved inventory."""
+        """The loaded tool's slot is not empty again and is still loaded: the same spool,
+        if it came back within SPOOL_BLIP_S (nobody swaps one that fast) or the external
+        sensor read filament the whole time (the input sensor drops on a strand at rest,
+        a spool end clears the external sensor). Returns its saved inventory."""
         empty = AceSlotStateMachineState.EMPTY.value
         if old_status != empty or new_status == empty or idx not in self._loaded_empty:
             return None
-        at, saved = self._loaded_empty.pop(idx)
+        self._track_loaded_empty_rdm()
+        at, saved, rdm_held = self._loaded_empty.pop(idx)
         gone = self.reactor.monotonic() - at
-        if gone > self.SPOOL_BLIP_S or not self._is_loaded_tool(idx):
+        if (gone > self.SPOOL_BLIP_S and not rdm_held) or not self._is_loaded_tool(idx):
             return None
         self._profile_kept_loaded.discard(idx)
         self._set_tag_seen(idx, bool(saved.get("rfid")))
@@ -2623,6 +2638,7 @@ class AceInstance:
             # reports every slot 'empty') — gates skipping actions on
             # device-reported emptiness may trust it from here on.
             self._device_status_seen = True
+            self._track_loaded_empty_rdm()
 
             # Handle pending RFID refresh after reconnect
             if self._pending_rfid_refresh:
