@@ -1538,14 +1538,15 @@ class AceManager:
 
             ace_inst.wait_ready()
             self._wait_toolhead_move_finished()
-            # 2026-12-18: did the extruder really pull the filament out? (11:57 unload:
-            # the ACE then pulled 1.3 m and the splitter sensor never cleared)
+            # 2026-12-18: toolhead sensor after the extruder retract, for the log.
+            # Bench 12-19: on the SV08 it still sees filament after good unloads too
+            # (it clears once the ACE pulls), so it is no slip alarm.
             if ace_follows:
                 pass  # the ACE pulled too: the sensor says nothing about the extruder alone
             elif self.get_instant_switch_state(SENSOR_TOOLHEAD):
                 self.gcode.respond_info(
                     f"ACE: after the {retract_length:.0f} mm extruder retract the toolhead sensor "
-                    f"STILL sees filament: the extruder did not pull it out (gears slipping?)")
+                    f"still sees filament (normal here: it clears once the ACE pulls)")
             else:
                 self.gcode.respond_info(
                     f"ACE: after the {retract_length:.0f} mm extruder retract the toolhead sensor is clear")
@@ -1620,6 +1621,11 @@ class AceManager:
 
         def stop():
             self.reactor.unregister_timer(timer)
+            # let the last unwind end: the ACE refuses the next pull (FORBIDDEN) while
+            # it runs, and its heartbeat status still says ready (bench 12-19)
+            now = self.reactor.monotonic()
+            if st["busy_until"] > now:
+                self.reactor.pause(st["busy_until"])
             return st["unwound"]
         return stop
 

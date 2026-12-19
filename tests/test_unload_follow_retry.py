@@ -88,6 +88,9 @@ class FakeReactor:
     def unregister_timer(self, timer):
         self.timers.remove(timer)
 
+    def pause(self, when):
+        self.now = max(self.now, when)
+
 
 class TestFollower(unittest.TestCase):
     def setUp(self):
@@ -136,6 +139,11 @@ class TestFollower(unittest.TestCase):
         self.tick(-30.0)
         self.assertEqual(self.sent[-1], ("unwind", 2, 20))
         self.assertEqual(self.stop(), 30)        # never more than the extruder retracted
+
+    def test_stop_waits_for_the_last_unwind(self):
+        self.tick(-35.0)                         # 35 mm at 70 mm/s: busy for 0.8 s
+        self.stop()
+        self.assertAlmostEqual(self.mgr.reactor.now, 1.8)
 
 
 if __name__ == "__main__":
