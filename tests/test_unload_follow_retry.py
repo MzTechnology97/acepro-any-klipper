@@ -2,13 +2,13 @@
 at the toolhead after the extruder retract and a 1.3 m ACE pull.
 - the unload retries extruder retract + ACE pull only while the filament is demonstrably
   still at the toolhead and the splitter;
-- orbiter_follow: the ACE unwinds only what the extruder has already retracted."""
+- orbiter_follow: one ACE unwind, slower and shorter than the extruder retract."""
 import unittest
 from unittest.mock import Mock, patch
 
 from ace import manager as manager_mod
 from ace.config import SENSOR_RDM, SENSOR_TOOLHEAD
-from ace.manager import AceManager, FOLLOW_STEP_MM, UNLOAD_RETRIES
+from ace.manager import AceManager, UNLOAD_RETRIES
 
 
 def unload(pulls):
@@ -76,17 +76,10 @@ class TestRetry(unittest.TestCase):
 
 class FakeReactor:
     def __init__(self):
-        self.now, self.timers = 0.0, []
+        self.now = 0.0
 
     def monotonic(self):
         return self.now
-
-    def register_timer(self, cb, when):
-        self.timers.append(cb)
-        return cb
-
-    def unregister_timer(self, timer):
-        self.timers.remove(timer)
 
     def pause(self, when):
         self.now = max(self.now, when)
@@ -96,54 +89,27 @@ class TestFollower(unittest.TestCase):
     def setUp(self):
         self.mgr = AceManager.__new__(AceManager)
         self.mgr.reactor = FakeReactor()
-        self.pos = 0.0
-        self.mgr._extruder_pos = lambda: self.pos
-        self.ace = Mock(retract_speed=70)
-        self.ace.is_ready.return_value = True
-        self.ace.protocol.build_unwind_filament_request = lambda slot, length, speed: ("unwind", slot, length)
-        self.sent = []
-        self.reply = {"code": 0, "msg": "success"}
-        self.ace.send_request = lambda req, cb: (self.sent.append(req), cb(self.reply))
-        self.stop = self.mgr._start_retract_follower(self.ace, 2)
-        self.poll = self.mgr.reactor.timers[0]
+        self.ace = Mock()
+        self.ace.protocol.build_unwind_filament_request = lambda slot, length, speed: ("unwind", slot, length, speed)
+        self.sent, self.cbs = [], []
+        self.ace.send_request = lambda req, cb: (self.sent.append(req), self.cbs.append(cb))
 
-    def tick(self, pos, dt=1.0):
-        self.pos = pos
-        self.mgr.reactor.now += dt
-        self.poll(self.mgr.reactor.now)
+    def test_one_unwind_slower_and_shorter_than_the_extruder(self):
+        stop = self.mgr._start_retract_follower(self.ace, 2, 90.0, 10.0)
+        self.assertEqual(self.sent, [("unwind", 2, 80, 9)])
+        self.cbs[0]({"code": 0, "msg": "success"})
+        self.assertEqual(stop(), 80)
+        self.assertAlmostEqual(self.mgr.reactor.now, 1.5 + 80 / 9)   # waits for the unwind
 
-    def test_unwinds_only_what_the_extruder_retracted(self):
-        self.tick(-(FOLLOW_STEP_MM - 1))
-        self.assertEqual(self.sent, [])          # below one step: the ACE stays still
-        self.tick(-12.7)
-        self.tick(-30.0)
-        self.assertEqual(self.sent, [("unwind", 2, 12), ("unwind", 2, 18)])
-        self.assertEqual(self.stop(), 30)
-        self.assertEqual(self.mgr.reactor.timers, [])
+    def test_refused_unwind_does_not_wait(self):
+        stop = self.mgr._start_retract_follower(self.ace, 2, 90.0, 10.0)
+        self.cbs[0]({"code": 0, "msg": "FORBIDDEN"})
+        self.assertEqual(stop(), 0)
+        self.assertEqual(self.mgr.reactor.now, 0.0)
 
-    def test_refused_step_is_sent_again(self):
-        self.reply = {"code": 0, "msg": "FORBIDDEN"}
-        self.tick(-10.0)
-        self.reply = {"code": 0, "msg": "success"}
-        self.tick(-20.0)
-        self.assertEqual(self.sent, [("unwind", 2, 10), ("unwind", 2, 20)])
-        self.assertEqual(self.stop(), 20)
-
-    def test_no_new_step_while_the_last_one_runs(self):
-        self.tick(-10.0)
-        self.tick(-20.0, dt=0.05)                # 10 mm at 70 mm/s + 0.3 s not over yet
-        self.ace.is_ready.return_value = False
-        self.tick(-30.0)
-        self.assertEqual(len(self.sent), 1)
-        self.ace.is_ready.return_value = True
-        self.tick(-30.0)
-        self.assertEqual(self.sent[-1], ("unwind", 2, 20))
-        self.assertEqual(self.stop(), 30)        # never more than the extruder retracted
-
-    def test_stop_waits_for_the_last_unwind(self):
-        self.tick(-35.0)                         # 35 mm at 70 mm/s: busy for 0.8 s
-        self.stop()
-        self.assertAlmostEqual(self.mgr.reactor.now, 1.8)
+    def test_short_retract_sends_nothing(self):
+        stop = self.mgr._start_retract_follower(self.ace, 2, 8.0, 10.0)
+        self.assertEqual((self.sent, stop()), ([], 0))
 
 
 if __name__ == "__main__":

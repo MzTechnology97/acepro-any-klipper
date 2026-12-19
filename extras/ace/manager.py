@@ -56,9 +56,10 @@ LOGIC_SWITCHES = ("spool_handoff", "stall_pause", "prefer_loaded", "auto_unload"
 LOGIC_DEFAULT_OFF = ("orbiter_follow",)
 # Unload: extra extruder retract + ACE pull rounds while the filament is still at the toolhead.
 UNLOAD_RETRIES = 2
-# orbiter_follow: the ACE unwinds what the extruder has already retracted, in steps of this.
-FOLLOW_STEP_MM = 5.0
-FOLLOW_POLL_S = 0.05
+# orbiter_follow: one ACE unwind a bit slower and shorter than the extruder retract
+FOLLOW_SPEED_RATIO = 0.9
+FOLLOW_MARGIN_MM = 10.0
+FOLLOW_START_S = 1.5   # the ACE shifts its selector (~1 s) before it unwinds (bench 12-19)
 from .idle_assist import IdleFeedAssist
 from .moonraker_lane_sync import MoonrakerLaneSyncAdapter
 from .filament_library import (
@@ -1525,7 +1526,8 @@ class AceManager:
                 ace_inst._retract(local_slot, length=retract_length, speed=retract_speed,
                                   on_retract_started=start_extruder)
             if not extruder_started:  # orbiter_first, or the ACE had nothing to pull (slot empty)
-                follow = (self._start_retract_follower(ace_inst, local_slot)
+                follow = (self._start_retract_follower(ace_inst, local_slot,
+                                                       retract_length, retract_speed)
                           if not ace_follows and self.logic("orbiter_follow") else None)
                 try:
                     start_extruder()
@@ -1582,51 +1584,35 @@ class AceManager:
                 f"cannot coordinate ACE retraction"
             )
 
-    def _extruder_pos(self):
-        """Filament the extruder has really moved (not the queued moves)."""
-        toolhead = self.printer.lookup_object("toolhead")
-        mcu = self.printer.lookup_object("mcu")
-        return toolhead.get_extruder().find_past_position(
-            mcu.estimated_print_time(self.reactor.monotonic()))
+    def _start_retract_follower(self, ace_inst, slot, length, speed):
+        """orbiter_follow (2026-12-18, idea from AFC #942): the ACE unwinds together with
+        the extruder retract, so an idle ACE never holds the filament still against the
+        Orbiter gears (they slip and the ACE then pulls against them, 12-17/18/19).
+        One unwind, FOLLOW_SPEED_RATIO of the extruder speed and FOLLOW_MARGIN_MM shorter,
+        started ~1 s late by the selector shift: it stays behind the gears and never pulls
+        the filament taut (tangle switch, 12-02). Small steps did not work: every ACE
+        unwind shifts the selector first, ~3 s per step, and the early ones got FORBIDDEN.
+        Returns stop(), which waits for the unwind to end and gives the mm unwound."""
+        ace_len = max(0.0, length - FOLLOW_MARGIN_MM)
+        ace_speed = max(1, int(speed * FOLLOW_SPEED_RATIO))
+        st = {"ok": None}
+        if ace_len <= 0:
+            return lambda: 0.0
+        done_at = self.reactor.monotonic() + FOLLOW_START_S + ace_len / ace_speed
 
-    def _start_retract_follower(self, ace_inst, slot):
-        """orbiter_follow (2026-12-18, idea from AFC #942): while the extruder retracts,
-        the ACE unwinds only what the extruder has already retracted, in FOLLOW_STEP_MM
-        steps. It never pulls ahead of the gears (tangle switch, 12-02) and never holds
-        the filament still against them (an idle ACE brakes the retract).
-        Returns stop(), which ends the following and gives the mm unwound."""
-        st = {"base": self._extruder_pos(), "unwound": 0.0, "busy_until": 0.0}
-        speed = ace_inst.retract_speed
+        def answered(response):
+            st["ok"] = bool(response and response.get("code") == 0
+                            and response.get("msg") != "FORBIDDEN")
 
-        def answered(response, step):
-            if not (response and response.get("code") == 0 and response.get("msg") != "FORBIDDEN"):
-                st["unwound"] -= step  # refused: the deficit is sent again at the next poll
-                st["busy_until"] = 0.0
-
-        def poll(eventtime):
-            if eventtime < st["busy_until"] or not ace_inst.is_ready():
-                return eventtime + FOLLOW_POLL_S
-            step = int(st["base"] - self._extruder_pos() - st["unwound"])
-            if step >= FOLLOW_STEP_MM:
-                # counted when sent, so a late reply can never send the same mm twice;
-                # the reply comes before the move ends: no new step until it can be done
-                st["unwound"] += step
-                st["busy_until"] = eventtime + step / speed + 0.3
-                ace_inst.send_request(
-                    ace_inst.protocol.build_unwind_filament_request(slot, step, int(round(speed))),
-                    lambda response, step=step: answered(response, step))
-            return eventtime + FOLLOW_POLL_S
-
-        timer = self.reactor.register_timer(poll, self.reactor.monotonic() + FOLLOW_POLL_S)
+        ace_inst.send_request(
+            ace_inst.protocol.build_unwind_filament_request(slot, int(ace_len), ace_speed),
+            answered)
 
         def stop():
-            self.reactor.unregister_timer(timer)
-            # let the last unwind end: the ACE refuses the next pull (FORBIDDEN) while
-            # it runs, and its heartbeat status still says ready (bench 12-19)
-            now = self.reactor.monotonic()
-            if st["busy_until"] > now:
-                self.reactor.pause(st["busy_until"])
-            return st["unwound"]
+            # the ACE refuses the next pull (FORBIDDEN) while this unwind runs
+            if st["ok"] is not False and done_at > self.reactor.monotonic():
+                self.reactor.pause(done_at)
+            return float(int(ace_len)) if st["ok"] else 0.0
         return stop
 
     def _wait_toolhead_move_finished(self):
