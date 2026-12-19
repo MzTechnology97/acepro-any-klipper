@@ -36,6 +36,16 @@ TIGHT_JOINT_MARGIN_MM = 150.0
 # shortcut: fixed bound for the tail's way from the ACE input to the external sensor
 # (ACE + tube to the splitter, ~1 m on the SV08); make it a config option if a setup needs more
 SUSPEND_MAX_MM = 2000.0
+# The old tail keeps moving while the new spool is pushed to the external sensor; feed assist
+# pushes only on extruder demand, which a free tip never makes (2026-12-19: 3 pushes, the gap
+# never closed, paused). A gap past GAP_FEED_MIN_MM is fed shut, a little past the tail,
+# measured again after each feed since the tail moves on meanwhile.
+GAP_FEED_MIN_MM = 15.0
+GAP_FEED_EXTRA_MM = 10.0
+GAP_FEED_ROUNDS = 3
+# a feed sent while the ACE still runs the last pull-back answers FORBIDDEN (its ready
+# status lags ~1 s): resend it, it is not a failed push
+FORBIDDEN_RETRIES = 5
 
 
 class SpoolHandoff:
@@ -209,8 +219,8 @@ class SpoolHandoff:
         """Push the new spool to the external sensor once. True when it got there."""
         inst, slot = h["inst"], h["slot"]
         length = inst.parkposition_to_rdm_length + 50
-        inst.wait_ready()
-        inst._feed(slot, length, inst.feed_speed)
+        if not self._send_feed(h, length):
+            return False
         start = self.reactor.monotonic()
         deadline = start + length / inst.feed_speed * inst.timeout_multiplier
         try:
@@ -226,6 +236,43 @@ class SpoolHandoff:
             return False
         finally:
             inst._stop_feed(slot)
+
+    def _send_feed(self, h, length):
+        """Start a feed of the new slot. True once the ACE took it (or did not answer:
+        the caller watches the sensors anyway); a FORBIDDEN answer is sent again."""
+        inst, slot = h["inst"], h["slot"]
+        for _ in range(FORBIDDEN_RETRIES):
+            inst.wait_ready()
+            reply = {}
+            inst._feed(slot, length, inst.feed_speed,
+                       callback=lambda r: reply.update(r or {"msg": "no answer"}))
+            deadline = self.reactor.monotonic() + 3.0
+            while not reply and self.active is h and self.reactor.monotonic() < deadline:
+                self.reactor.pause(self.reactor.monotonic() + 0.05)
+            if reply.get("msg") != "FORBIDDEN":
+                return True
+            self.gcode.respond_info(f"ACE: {slot_label(h['to'])} feed refused, the ACE is"
+                                    f" still busy - sending it again")
+            self.reactor.pause(self.reactor.monotonic() + 1.0)
+        return False
+
+    def _close_gap(self, h):
+        """The new tip is at the external sensor: feed it up to the old tail."""
+        inst = h["inst"]
+        fed = 0.0
+        for _ in range(GAP_FEED_ROUNDS):
+            gap = self._extruded() - h["e0"] - fed
+            length = min(gap + GAP_FEED_EXTRA_MM, h["rdm_to_toolhead"] - fed)
+            if gap < GAP_FEED_MIN_MM or length <= 0 or self.active is not h:
+                return
+            self.gcode.respond_info(
+                f"ACE: {slot_label(h['to'])} is {gap:.0f} mm behind {slot_label(h['from'])}'s"
+                f" tail - feeding {length:.0f} mm to close the gap")
+            if not self._send_feed(h, length):
+                raise RuntimeError("the ACE kept refusing the feed")
+            self.reactor.pause(self.reactor.monotonic() + length / inst.feed_speed + 1.5)
+            inst.wait_ready()
+            fed += length
 
     def _feed_to_rdm(self, _eventtime):
         h = self.active
@@ -254,6 +301,9 @@ class SpoolHandoff:
                     f" {attempt}/{attempts}) - pulling back {back:g} mm and pushing again")
                 inst.wait_ready()
                 inst._retract(slot, back, inst.retract_speed)
+            if self.active is not h:
+                return
+            self._close_gap(h)
             if self.active is not h:
                 return
             # the slot's buffer keeps it pushed against the old tail
