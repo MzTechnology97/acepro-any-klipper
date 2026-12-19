@@ -154,5 +154,34 @@ class TagSeenTrackingTests(unittest.TestCase):
         self.assertNotIn(1, ace._tag_seen)
 
 
+class AbsenceMmKeyTests(unittest.TestCase):
+    def make(self):
+        ace = make_ace()
+        ace.ABSENCE_MM_KEY, ace.ABSENCE_MM = AceInstance.ABSENCE_MM_KEY, AceInstance.ABSENCE_MM
+        ace._absence_mm = None
+        return ace
+
+    def test_key_31_written_and_remembered(self):
+        ace = self.make()
+        AceInstance._sync_absence_mm(ace)
+        self.assertEqual(ace.send_request.call_args.args[0]["params"], {"key": 31, "value": 50})
+        ace.send_request.call_args.args[1]({"code": 0})
+        self.assertEqual(ace._absence_mm, 50)
+
+    def test_old_firmware_stays_time_based(self):
+        ace = self.make()
+        AceInstance._sync_absence_mm(ace)
+        ace.send_request.call_args.args[1]({"code": 1, "msg": "invalid key or value"})
+        self.assertIsNone(ace._absence_mm)
+
+    def test_key_30_accepted_brings_key_31(self):
+        ace = make_ace()
+        ace._absence_key, ace._absence_key_retry_at = None, 0
+        ace.ABSENCE_KEY, ace.ABSENCE_MS = AceInstance.ABSENCE_KEY, AceInstance.ABSENCE_MS
+        AceInstance._sync_absence_key(ace)
+        ace.send_request.call_args.args[1]({"code": 0})
+        ace._sync_absence_mm.assert_called_once_with()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -215,6 +215,7 @@ class AceInstance:
         self._tag_seen = set()  # slots whose current spool showed a tag (rfid 1/2) since it went in
         self._tag_pass_key = None  # runtime key 16 last written (None = unknown, e.g. after a reset)
         self._absence_key = None   # runtime key 30: None = to write, else the value or "unsupported"
+        self._absence_mm = None    # runtime key 31 accepted: mm pushed without filament before a loss
         self._profile_kept_loaded = set()  # emptied loaded slots whose profile waits for a new spool
         self._loaded_empty = {}  # loaded slot read empty -> (time, its inventory then)
         self._rfid_recheck_slots = set()  # inserted spools waiting for a tag re-query
@@ -3160,6 +3161,7 @@ class AceInstance:
             response = response or {}
             if response.get("code") == 0:
                 logging.info(f"ACE[{self.instance_num}]: input loss timeout {want} ms (runtime key 30)")
+                self._sync_absence_mm()
             elif response.get("msg") == "invalid key or value":
                 self._absence_key = "unsupported"
                 logging.info(f"ACE[{self.instance_num}]: firmware has no runtime key 30,"
@@ -3170,6 +3172,28 @@ class AceInstance:
                 logging.info(f"ACE[{self.instance_num}]: runtime key 30 = {want} refused: {response}")
         self.send_request(self.protocol.build_debug_request(
             "runtime_config", {"key": self.ABSENCE_KEY, "value": want}), reply)
+
+    ABSENCE_MM_KEY = 31
+    # OpenACE b2935e2: the input-loss stop counts only filament pushed while the input reads
+    # empty (17 mm per push); a strand at rest never times out. Key 30 then caps push time only.
+    ABSENCE_MM = 50
+
+    def _sync_absence_mm(self):
+        """Sent after key 30 is accepted (so again after every reset). Older firmware
+        refuses key 31 and keeps the time-based stop."""
+        want = self.ABSENCE_MM
+        self._absence_mm = None
+        def reply(response):
+            response = response or {}
+            if response.get("code") == 0:
+                self._absence_mm = want
+                logging.info(f"ACE[{self.instance_num}]: input loss after {want} mm pushed"
+                             f" without filament (runtime key 31)")
+            else:
+                logging.info(f"ACE[{self.instance_num}]: runtime key 31 = {want} refused:"
+                             f" {response.get('msg')}, input loss stays time-based")
+        self.send_request(self.protocol.build_debug_request(
+            "runtime_config", {"key": self.ABSENCE_MM_KEY, "value": want}), reply)
 
     def _maybe_poll_telemetry(self):
         # SV08: OpenACE Jobs2r7 get_telemetry (dryer NTCs at 0.1 C, heater mode/duty, loop gap)
@@ -3524,10 +3548,12 @@ class AceInstance:
             return   # first sample after connecting is history, not news
         self._record_stat("input_losses")
         absent_ms = getattr(self, "_absence_key", None)
-        absent_s = (absent_ms if isinstance(absent_ms, int) else 2000) / 1000.
+        absent_mm = getattr(self, "_absence_mm", None)
+        why = (f"{absent_mm} mm pushed without filament" if isinstance(absent_mm, int) else
+               f"no filament for {(absent_ms if isinstance(absent_ms, int) else 2000) / 1000.:g} s")
         self.gcode.respond_info(
             f"ACE[{self.instance_num}]: the ACE lost T{self.tool_offset + key[0]}'s filament"
-            f" at its input while assisting (no filament for {absent_s:g} s)")
+            f" at its input while assisting ({why})")
         self.capture_diagnostics("input loss")
         handoff = getattr(self.manager, "spool_handoff", None)
         if handoff is not None:
@@ -3779,6 +3805,7 @@ class AceInstance:
             self._runtime_apply_until = self.reactor.monotonic() + self.RUNTIME_APPLY_HOLD_S
         self._tag_pass_key = None   # an ACE reset puts key 16 back to its boot value
         self._absence_key = None    # and key 30 (a reflash may have added it)
+        self._absence_mm = None     # key 31 follows key 30
         self.reactor.register_callback(
             lambda eventtime: (self.apply_runtime_settings(), self.capture_diagnostics("reconnected")),
             self.reactor.monotonic() + 5.0)
