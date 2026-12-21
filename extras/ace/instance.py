@@ -153,6 +153,8 @@ class AceInstance:
         self.extruder_feeding_length = float(ace_config["extruder_feeding_length"])
         self.extruder_feeding_speed = float(ace_config["extruder_feeding_speed"])
         self.load_buffer_preload_length = float(ace_config.get("load_buffer_preload_length", 0.))
+        self.load_approach_length = float(ace_config.get("load_approach_length", 0.))
+        self.load_rdm_to_toolhead = float(ace_config.get("spool_handoff_rdm_to_toolhead", 600.))
         self.runtime_host_stop_rewind_mm = int(ace_config.get("runtime_host_stop_rewind_mm", -1))
         self.runtime_auto_preload_mode = int(ace_config.get("runtime_auto_preload_mode", -1))
         self.runtime_input_loss_rewind_mm = int(ace_config.get("runtime_input_loss_rewind_mm", -1))
@@ -1539,9 +1541,26 @@ class AceInstance:
         # the BTT SFS lever; a fresh feed command gets it through.
         refeeds = 0
         ready_since = None
+        # SV08: at 70 mm/s the tip ran into the still Orbiter before the slowdown came, and
+        # the ACE ground against it. Timed from the external sensor, slow down just before.
+        approach = getattr(self, "load_approach_length", 0.)
+        rdm_mm = getattr(self, "load_rdm_to_toolhead", 0.)
+        watch_rdm = 0 < approach < rdm_mm and self.manager.has_rdm_sensor()
+        rdm_at = slowed_at = None
 
         while not self.manager.get_switch_state(SENSOR_TOOLHEAD):
             now = time.time()
+            if watch_rdm and slowed_at is None:
+                if rdm_at is None and self.manager.get_switch_state(SENSOR_RDM):
+                    rdm_at = now
+                if rdm_at is not None and now - rdm_at >= (rdm_mm - approach) / feed_speed:
+                    if self._change_feed_speed(local_slot, extruder_feeding_speed):
+                        slowed_at = now
+                        self.gcode.respond_info(
+                            f"ACE[{self.instance_num}]: {approach:g} mm before the toolhead sensor, "
+                            f"slowing to {extruder_feeding_speed:g} mm/s")
+                    else:
+                        watch_rdm = False  # the firmware refused: carry on as before
             # Fail fast on the firmware's own verdict: the device aborts a
             # blocked feed itself (slot -> gear_err) long before our sensor
             # timeout - don't wait blind, and don't grind with the extruder.
@@ -1563,7 +1582,8 @@ class AceInstance:
                         f"ACE[{self.instance_num}]: feed stopped before the toolhead sensor, "
                         f"feeding again ({refeeds}/{self.MAX_REFEEDS})"
                     )
-                    self.execute_feed_with_retries(local_slot, feed_length, feed_speed)
+                    self.execute_feed_with_retries(
+                        local_slot, feed_length, extruder_feeding_speed if slowed_at else feed_speed)
                     start_time = time.time()
                     ready_since = None
                     continue
@@ -1575,6 +1595,16 @@ class AceInstance:
                 )
                 break
             self.dwell(0.1)
+
+        if rdm_at is not None and self.manager.get_switch_state(SENSOR_TOOLHEAD):
+            # What the external sensor -> toolhead sensor path measured, to tune the lengths
+            end = time.time()
+            fast = (slowed_at or end) - rdm_at
+            slow = end - slowed_at if slowed_at else 0.
+            self.gcode.respond_info(
+                f"ACE[{self.instance_num}]: toolhead sensor {fast + slow:.1f} s after the external "
+                f"sensor, about {fast * feed_speed + slow * extruder_feeding_speed:.0f} mm "
+                f"({slow:.1f} s slow)")
 
         # Final sanity check
         if not self.manager.get_switch_state(SENSOR_TOOLHEAD):

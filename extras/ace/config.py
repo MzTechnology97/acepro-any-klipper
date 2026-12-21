@@ -271,6 +271,10 @@ def read_ace_config(config):
     # SV08: mm the ACE keeps pushing alone after the extruder has gripped, to fill its buffer
     ace_config["load_buffer_preload_length"] = config.getfloat(
         "load_buffer_preload_length", 0., minval=0., maxval=100.)
+    # SV08: mm before the toolhead sensor where a load slows to extruder_feeding_speed,
+    # timed from the external sensor (spool_handoff_rdm_to_toolhead ahead). 0: off.
+    ace_config["load_approach_length"] = config.getfloat(
+        "load_approach_length", 0., minval=0., maxval=300.)
     # OpenACE unwind1a: rewind after a host stop of feed assist, written at every connect
     # (the ACE keeps it in RAM only). -1 = leave the firmware value (stock 13)
     ace_config["runtime_host_stop_rewind_mm"] = config.getint(
