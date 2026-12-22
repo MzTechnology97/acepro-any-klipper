@@ -108,7 +108,7 @@ class TestFeedAttempts(unittest.TestCase):
         handoff, inst = self.make()
         handoff._feed_attempt = Mock(return_value=True)
         handoff._extruded = Mock(side_effect=[200.0, 215.0, 216.0])   # the tail moves on
-        inst._feed.side_effect = lambda slot, length, speed, callback: callback({"code": 0})
+        inst._feed.side_effect = lambda slot, length, speed, callback: callback(response={"code": 0})  # as serial_manager calls it
         handoff._feed_to_rdm(0)
         self.assertEqual([c.args[1] for c in inst._feed.call_args_list], [210.0])
         inst._enable_feed_assist.assert_called_once_with(1)
@@ -125,7 +125,7 @@ class TestFeedAttempts(unittest.TestCase):
     def test_forbidden_feed_is_sent_again(self):
         handoff, inst = self.make()
         answers = iter([{"code": 0, "msg": "FORBIDDEN"}, {"code": 0, "msg": "success"}])
-        inst._feed.side_effect = lambda slot, length, speed, callback: callback(next(answers))
+        inst._feed.side_effect = lambda slot, length, speed, callback: callback(response=next(answers))
         self.assertTrue(handoff._send_feed(handoff.active, 100))
         self.assertEqual(inst._feed.call_count, 2)
 

@@ -245,7 +245,7 @@ class SpoolHandoff:
             inst.wait_ready()
             reply = {}
             inst._feed(slot, length, inst.feed_speed,
-                       callback=lambda r: reply.update(r or {"msg": "no answer"}))
+                       callback=lambda response: reply.update(response or {"msg": "no answer"}))
             deadline = self.reactor.monotonic() + 3.0
             while not reply and self.active is h and self.reactor.monotonic() < deadline:
                 self.reactor.pause(self.reactor.monotonic() + 0.05)
