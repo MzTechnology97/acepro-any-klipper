@@ -360,6 +360,7 @@ class AceInstance:
     RUNTIME_RETRY_S = 10.0
     RUNTIME_APPLY_HOLD_S = 20.0  # longest a reconnect holds the assist restore for the settings
     RUNTIME_PRINT_HOLD_S = 6.0   # the same in a print, where the extruder is waiting for the ACE
+    RUNTIME_HOMING_S = 40.0      # settings repeated this long while the ACE is not ready yet
     RUNTIME_ASSIST_PAUSE_S = 2.0  # assist stop to settings write
     RUNTIME_RETRIES = 5
 
@@ -419,12 +420,16 @@ class AceInstance:
                 if slot < 0:  # host restart: the ACE still assists the slot queued for restore
                     slot = getattr(self, "_pending_feed_assist_restore", -1)
                 hold = getattr(self, "_runtime_apply_until", 0.)
-                if (hold and self.reactor.monotonic() < hold
+                now = self.reactor.monotonic() if hold else 0.
+                if hold and not self.is_ready() and now < getattr(self, "_runtime_apply_latest", 0.):
+                    # no assist can start before the ACE is ready: holding on costs nothing
+                    hold = self._runtime_apply_until = max(hold, now + 1.0)
+                if (now < hold
                         and any(": busy" in line for line in lines)
                         and not any("feed assist owns the unit" in line for line in lines)):
                     # still homing after its reset: again while the assist restore is held
                     self.reactor.register_callback(
-                        lambda e: self.apply_runtime_settings(attempt), self.reactor.monotonic() + 0.5)
+                        lambda e: self.apply_runtime_settings(attempt), now + 0.5)
                     return True
                 if (attempt or slot < 0 or self._is_printing_or_paused()
                         or not any("feed assist owns the unit" in line for line in lines)):
@@ -2598,6 +2603,11 @@ class AceInstance:
         handoff = getattr(getattr(self, "manager", None), "spool_handoff", None)
         return handoff is not None and handoff.is_incoming(self, idx) is True
 
+    def _is_outgoing_spool(self, idx):
+        """True while a spool handoff replaces this slot's spool."""
+        handoff = getattr(getattr(self, "manager", None), "spool_handoff", None)
+        return handoff is not None and handoff.is_outgoing(self, idx) is True
+
     def _note_loaded_empty(self, idx):
         """SV08: the loaded tool's slot reads empty: keep what it was, in case it is back
         at once (a taut strand lifts the input sensor; a spool end does not come back)."""
@@ -2769,7 +2779,9 @@ class AceInstance:
                         elif (new_status == AceSlotStateMachineState.READY.value
                                 and idx == getattr(self, "_assist_off_empty", -1)):
                             self._assist_off_empty = -1
-                            if self._is_loaded_tool(idx):
+                            # not the spool a handoff is replacing: it would overwrite
+                            # the restore queued for the incoming one
+                            if self._is_loaded_tool(idx) and not self._is_outgoing_spool(idx):
                                 self._pending_feed_assist_restore = idx
                                 self._feed_assist_restore_attempts = 0
 
@@ -3639,8 +3651,7 @@ class AceInstance:
 
         # SV08: ace_current_index still names the spool that ran out during a handoff; its
         # restore would take the assist off the spool being queued behind it
-        handoff = getattr(getattr(self, "manager", None), "spool_handoff", None)
-        if handoff is not None and handoff.is_outgoing(self, slot) is True:
+        if self._is_outgoing_spool(slot):
             logging.info(f"ACE[{self.instance_num}]: no assist restore on slot {slot},"
                          f" the next spool is queued behind it")
             return
@@ -3853,6 +3864,7 @@ class AceInstance:
         printing = self._is_printing_or_paused()
         self._runtime_apply_until = self.reactor.monotonic() + (
             self.RUNTIME_PRINT_HOLD_S if printing else self.RUNTIME_APPLY_HOLD_S)
+        self._runtime_apply_latest = self.reactor.monotonic() + self.RUNTIME_HOMING_S
         self._tag_pass_key = None   # an ACE reset puts key 16 back to its boot value
         self._absence_key = None    # and key 30 (a reflash may have added it)
         self._absence_mm = None     # key 31 follows key 30

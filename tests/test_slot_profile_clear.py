@@ -12,7 +12,7 @@ def make_ace(loaded=-1):
     ace.reactor.monotonic.return_value = 100.0
     ace._loaded_empty = {}
     for name in ("_clear_profile", "_has_profile", "_clear_rfid_fields", "_is_loaded_tool",
-                 "_note_loaded_empty", "_loaded_blip_return", "_is_handoff_spool",
+                 "_note_loaded_empty", "_loaded_blip_return", "_is_handoff_spool", "_is_outgoing_spool",
                  "_rdm_reads_filament", "_track_loaded_empty_rdm"):
         getattr(ace, name).side_effect = (lambda n: lambda *a: getattr(AceInstance, n)(ace, *a))(name)
     ace.manager.has_rdm_sensor.return_value = True
@@ -89,6 +89,18 @@ class SlotProfileClearTests(unittest.TestCase):
         status(ace, "ready")
         self.assertEqual(ace.inventory[1]["filament_id"], "petg")
         self.assertEqual(ace._pending_feed_assist_restore, 1)   # pushed again
+
+    def test_refilled_spool_being_replaced_does_not_take_the_restore(self):
+        # slot 1 ran out, slot 3 is queued behind it and its assist waits to be restored
+        for outgoing, pending in ((True, 3), (False, 1)):
+            ace = make_ace(loaded=1)
+            ace.manager.spool_handoff.is_outgoing.side_effect = lambda inst, slot: outgoing and slot == 1
+            ace._stop_assist_on_empty.side_effect = lambda i: setattr(ace, "_assist_off_empty", i)
+            ace._feed_assist_index = 1
+            status(ace, "empty")
+            ace._feed_assist_index, ace._pending_feed_assist_restore = -1, 3
+            status(ace, "ready")
+            self.assertEqual(ace._pending_feed_assist_restore, pending)
 
     def test_loaded_tool_back_late_with_external_sensor_held_is_the_same_spool(self):
         ace = make_ace(loaded=1)

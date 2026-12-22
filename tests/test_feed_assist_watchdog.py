@@ -268,8 +268,10 @@ class TestSettingsBeforeAssistInAPrint(unittest.TestCase):
         inst.send_request.assert_not_called()
         self.assertEqual(inst._pending_feed_assist_restore, 3)
 
-    def refused(self, now, why="ACE busy, selector not in position"):
+    def refused(self, now, why="ACE busy, selector not in position", status="ready"):
         inst = make(state="printing")
+        inst._info = {"status": status}
+        inst._runtime_apply_latest = 90.0
         inst._is_printing_or_paused = Mock(return_value=True)
         inst._runtime_apply_until = 56.0
         inst.runtime_setting = lambda name: {"host_stop_rewind_mm": 0}.get(name, -1)
@@ -285,6 +287,14 @@ class TestSettingsBeforeAssistInAPrint(unittest.TestCase):
         inst = self.refused(52.0)
         self.assertEqual(inst.reactor.register_callback.call_args.args[1], 52.5)
         self.assertEqual(inst._runtime_apply_until, 56.0)
+
+    def test_long_homing_extends_the_hold_up_to_a_limit(self):
+        inst = self.refused(58.0, status="busy")
+        inst.reactor.register_callback.assert_called_once()
+        self.assertEqual(inst._runtime_apply_until, 59.0)
+        inst = self.refused(91.0, status="busy")
+        inst.reactor.register_callback.assert_not_called()
+        self.assertEqual(inst._runtime_apply_until, 0.)
 
     def test_the_hold_ends(self):
         for now, why in ((56.5, "ACE busy"), (52.0, "feed assist owns the unit")):

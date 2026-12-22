@@ -118,9 +118,12 @@ class TestFeedAttempts(unittest.TestCase):
         handoff, inst = self.make()
         handoff._feed_attempt = Mock(return_value=True)
         handoff._extruded = Mock(return_value=10.0)
+        handoff.resume_pin = Mock()
         handoff._feed_to_rdm(0)
         inst._feed.assert_not_called()
         inst._enable_feed_assist.assert_called_once_with(1)
+        self.assertEqual(handoff.active["phase"], "assist")
+        handoff.resume_pin.assert_not_called()   # _tick does it once the ACE assists
 
     def test_forbidden_feed_is_sent_again(self):
         handoff, inst = self.make()
