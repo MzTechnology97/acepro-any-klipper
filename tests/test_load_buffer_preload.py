@@ -99,6 +99,29 @@ class TestApproachSlowdown(unittest.TestCase):
         self.assertIn("60 mm before the toolhead sensor", said)
         self.assertRegex(said, r"about (6[23]\d) mm \(6\.\d s slow\)")
 
+    def test_tip_already_past_the_external_sensor_is_not_timed(self):
+        # a retry pulls back less than the way to the external sensor
+        speeds, said, _ = self.run_load(60.0, rdm_at=0.0)
+        self.assertNotIn("before the toolhead sensor", said)
+
+    def test_feed_is_stopped_before_the_assist_takes_over(self):
+        inst = AceInstance.__new__(AceInstance)
+        inst.instance_num = 0
+        inst.timeout_multiplier = 0
+        inst._info = {}
+        inst.gcode = Mock()
+        inst._get_slot_feed_error = Mock(return_value=None)
+        steps = Mock()
+        for name in ("_disable_feed_assist", "execute_feed_with_retries", "_stop_feed", "dwell"):
+            setattr(inst, name, getattr(steps, name))
+        inst._enable_feed_assist = Mock(side_effect=TimeoutError)
+        manager = Mock()
+        manager.get_switch_state = Mock(return_value=False)
+        with patch.dict(instance_mod.INSTANCE_MANAGERS, {0: manager}):
+            with self.assertRaises(TimeoutError):
+                inst._feed_to_toolhead_with_extruder_assist(1, 1700.0, 70.0, 80.0, 10.0)
+        self.assertEqual(steps.mock_calls[-1][0], "_stop_feed")
+
     def test_off_keeps_full_speed_to_the_sensor(self):
         speeds, said, _ = self.run_load(0.0)
         self.assertAlmostEqual(speeds[0][0], 1.0 + 630.0 / 70.0, delta=0.15)  # only after the sensor

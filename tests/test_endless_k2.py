@@ -250,16 +250,22 @@ class TestSwapInPlace(unittest.TestCase):
         es.execute_swap.assert_called_once_with(0, 1, inline=True)
 
     def test_an_error_pauses_instead_of_leaving_the_nozzle_on_the_part(self):
+        self.runout_error(is_paused=False).assert_called_once()
+
+    def test_an_error_does_not_pause_twice(self):
+        self.runout_error(is_paused=True).assert_not_called()
+
+    def runout_error(self, is_paused):
         with patch("ace.runout_monitor.RunoutMonitor._pause_for_runout") as pause:
             manager, _ = make_spool()
             manager.has_intake_transfer = Mock(side_effect=RuntimeError("boom"))
             printer = Mock()
-            printer.lookup_object = lambda name, default=None: Mock(is_paused=False)
+            printer.lookup_object = lambda name, default=None: Mock(is_paused=is_paused)
             es = Mock()
             mon = RunoutMonitor(printer, Mock(), Mock(), es, manager)
             mon._handle_runout_detected(0)
-        pause.assert_called_once()
         es.notify.assert_called_once()
+        return pause
 
     def test_user_pause_keeps_the_old_flow(self):
         mon, es = self.run_runout(user_paused=True)

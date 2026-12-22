@@ -72,6 +72,21 @@ class SpoolHandoff:
         h = self.active
         return h is not None and h["inst"] is inst and h["slot"] == slot
 
+    def is_outgoing(self, inst, slot):
+        """True while the handoff replaces this slot's spool: no assist there any more,
+        even if the slot reads filament again (refilled, or its sensor flickered)."""
+        h = self.active
+        return h is not None and h.get("inst_from") is inst and h.get("slot_from") == slot
+
+    @staticmethod
+    def _assist_on(h):
+        """The ACE itself reports the incoming slot assisted; other firmware: as last asked."""
+        inst, slot = h["inst"], h["slot"]
+        fa = inst._info.get("feed_assist")
+        if not isinstance(fa, dict):
+            return inst._feed_assist_index == slot
+        return fa.get("phase") in inst.ARMED_PHASES and fa.get("active_slot", slot) == slot
+
     def assist_target(self, inst, slot):
         """Where feed assist asked for (inst, slot) belongs. While the new spool is pushed
         against the old tail ace_current_index still names the empty slot: PAUSE and RESUME
@@ -320,7 +335,6 @@ class SpoolHandoff:
                 return
             # the slot's buffer keeps it pushed against the old tail
             inst._enable_feed_assist(slot)
-            inst._await_feed_assist_armed(slot)   # before the tangle switch counts again
         except Exception as e:
             if self.active is h:
                 self.abort(f"{slot_label(h['to'])} could not be queued behind {slot_label(h['from'])}: {e}",
@@ -331,7 +345,7 @@ class SpoolHandoff:
         h["phase"] = "assist"
         self.gcode.respond_info(
             f"ACE: {slot_label(h['to'])} pushed against {slot_label(h['from'])}'s tail (feed assist)")
-        self.resume_pin(f"{slot_label(h['to'])} reached the external sensor")
+        # suspend_pin comes back from _tick once the ACE reports the assist armed
 
     def _tick(self, eventtime):
         h = self.active
@@ -359,6 +373,8 @@ class SpoolHandoff:
             return eventtime + TICK_S
         if h["phase"] != "assist":
             return eventtime + TICK_S
+        if self._suspend is not None and self._assist_on(h):
+            self.resume_pin(f"{slot_label(h['to'])} is being pushed by the ACE")
 
         step = joint_step(h, tail, at_toolhead)
         if step == "lost":
@@ -401,7 +417,7 @@ class SpoolHandoff:
         self.gcode.respond_info(
             f"ACE: Spool handoff done - printing on with {slot_label(to)}, {slot_label(frm)} is empty")
         inst, slot = h["inst"], h["slot"]
-        if slot not in (inst._feed_assist_index, inst._pending_feed_assist_restore):
+        if not self._assist_on(h) and inst._pending_feed_assist_restore != slot:
             self.gcode.respond_info(f"ACE: feed assist was not on {slot_label(to)} - turning it on")
             try:
                 inst._enable_feed_assist(slot)

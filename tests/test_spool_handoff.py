@@ -245,6 +245,17 @@ class TestAssistLostDuringHandoff(unittest.TestCase):
             inst._maybe_restore_pending_feed_assist()
         inst.send_request.assert_called_once()
 
+    def test_refilled_old_slot_does_not_take_the_assist_back(self):
+        # ace_current_index (3) still names the spool that ran out
+        inst, manager = self.make()
+        manager.spool_handoff.active.update(inst_from=inst, slot_from=3)
+        inst._pending_feed_assist_restore = 3
+        with patch("ace.instance.INSTANCE_MANAGERS", {0: manager}), \
+                patch("ace.instance.get_ace_instance_and_slot_for_tool", return_value=(inst, 3)):
+            inst._maybe_restore_pending_feed_assist()
+        inst.send_request.assert_not_called()
+        self.assertEqual(inst._pending_feed_assist_restore, -1)
+
     def test_real_end_of_the_incoming_spool_is_not_pushed(self):
         inst, manager = self.make()
         inst._is_slot_empty.return_value = True
@@ -358,11 +369,52 @@ class TestAssistDuringHandoff(unittest.TestCase):
         handoff.active = None
         self.assertEqual(handoff.assist_target(old, 2), (old, 2))
 
-    def finish(self, index, pending=-1):
+    def finish(self, index, pending=-1, fa=None):
         handoff, old, new = self.make("finish")
         new._feed_assist_index, new._pending_feed_assist_restore = index, pending
+        new._info, new.ARMED_PHASES = {"feed_assist": fa}, AceInstance.ARMED_PHASES
         handoff._finish(0)
         return new
+
+    def test_finish_believes_the_ace_not_the_driver(self):
+        off = {"phase": "off", "active_slot": None}
+        other = {"phase": "armed_wait_buffer", "active_slot": 2}
+        on = {"phase": "armed_wait_buffer", "active_slot": 3}
+        self.finish(3, fa=off)._enable_feed_assist.assert_called_once_with(3)
+        self.finish(3, fa=other)._enable_feed_assist.assert_called_once_with(3)
+        self.finish(3, fa=on)._enable_feed_assist.assert_not_called()
+
+    def test_tangle_switch_waits_until_the_ace_really_assists(self):
+        handoff, old, new = self.make("assist")
+        handoff.active.update(e0=0.0, sensor_at=None, gap_from=None, arrived_at=0.0, rdm_to_toolhead=630.0)
+        handoff._print_state = Mock(return_value="printing")
+        handoff._extruded = Mock(return_value=100.0)
+        handoff.manager.get_switch_state.return_value = True
+        handoff.resume_pin = Mock()
+        handoff._suspend = {"prev": 1}
+        new.ARMED_PHASES = AceInstance.ARMED_PHASES
+        new._info = {"feed_assist": {"phase": "arming", "active_slot": 3}}
+        handoff._tick(0.0)
+        handoff.resume_pin.assert_not_called()
+        new._info = {"feed_assist": {"phase": "armed_wait_buffer", "active_slot": 3}}
+        handoff._tick(0.0)
+        handoff.resume_pin.assert_called_once()
+
+    def test_resume_check_looks_at_the_incoming_spool(self):
+        from ace.manager import AceManager
+        handoff, old, new = self.make("assist")
+        mgr = AceManager.__new__(AceManager)
+        mgr.gcode, mgr.spool_handoff, mgr.toolchange_in_progress = Mock(), handoff, False
+        mgr.state = Mock()
+        mgr.state.get.side_effect = lambda k, d=None: "nozzle" if k == "ace_filament_pos" else d
+        mgr.get_switch_state = Mock(return_value=True)
+        new._get_current_feed_assist_index.return_value = 2
+        with patch("ace.manager.get_ace_instance_and_slot_for_tool", return_value=(old, 2)):
+            mgr.verify_feed_assist_for_tool(2)
+            new._enable_feed_assist.assert_called_once_with(3)
+            handoff.active["phase"] = "feed"
+            self.assertFalse(mgr.verify_feed_assist_for_tool(2))
+        old._enable_feed_assist.assert_not_called()
 
     def test_finish_turns_a_missing_assist_on(self):
         self.finish(2)._enable_feed_assist.assert_called_once_with(3)

@@ -228,6 +228,7 @@ class TestSettingsBeforeAssistInAPrint(unittest.TestCase):
         inst = make(state="printing")
         inst.feed_assist_active_after_ace_connect = True
         inst._feed_assist_index = 3
+        inst._info = {"status": "ready"}                         # from before the reset
         inst._is_printing_or_paused = Mock(return_value=True)
         manager = Mock()
         manager.state.get.return_value = 3
@@ -240,11 +241,56 @@ class TestSettingsBeforeAssistInAPrint(unittest.TestCase):
         self.assertEqual(inst._runtime_apply_until, 50.0 + inst.RUNTIME_PRINT_HOLD_S)
         apply, at = inst.reactor.register_callback.call_args_list[0].args
         self.assertEqual(at, 51.0)
-        apply(51.0)                                              # get_info not answered: later
-        inst.apply_runtime_settings.assert_not_called()
         inst.serial_mgr.device_info = {"fa_runtime_config": 1}
-        apply(51.25)
+        apply(51.0)                                              # no status since the reset
+        inst._info = {"status": "busy"}
+        apply(51.25)                                             # still homing
+        inst.apply_runtime_settings.assert_not_called()
+        inst._info = {"status": "ready"}
+        apply(51.5)
         inst.apply_runtime_settings.assert_called_once_with()
+        later, at = inst.reactor.register_callback.call_args_list[1].args
+        self.assertEqual(at, 55.0)
+        inst.capture_diagnostics = Mock()
+        later(55.0)                                              # not written a second time
+        inst.apply_runtime_settings.assert_called_once_with()
+
+    def test_held_restore_sends_nothing(self):
+        inst = make(state="printing")
+        inst._pending_feed_assist_restore = 3
+        inst._info = {"status": "ready"}
+        inst._manager_owns_assist_state = Mock(return_value=False)
+        inst.send_request = Mock()
+        inst.reactor.monotonic = Mock(return_value=50.0)
+        inst._runtime_apply_until = 56.0
+        with patch("ace.instance.INSTANCE_MANAGERS", {}):
+            inst._maybe_restore_pending_feed_assist()
+        inst.send_request.assert_not_called()
+        self.assertEqual(inst._pending_feed_assist_restore, 3)
+
+    def refused(self, now, why="ACE busy, selector not in position"):
+        inst = make(state="printing")
+        inst._is_printing_or_paused = Mock(return_value=True)
+        inst._runtime_apply_until = 56.0
+        inst.runtime_setting = lambda name: {"host_stop_rewind_mm": 0}.get(name, -1)
+        inst.serial_mgr = Mock(device_info={})
+        inst.reactor.monotonic = Mock(return_value=now)
+        inst._assist_diag = Mock()
+        inst._assist_diag.runtime_config = lambda writes, cb: cb([f"{n}={v}: busy ({why})" for n, v in writes])
+        with patch("ace.assist_diag.runtime_keys", return_value={"host_stop_rewind_mm": 0}):
+            inst.apply_runtime_settings()
+        return inst
+
+    def test_refusal_while_homing_is_repeated_and_keeps_the_hold(self):
+        inst = self.refused(52.0)
+        self.assertEqual(inst.reactor.register_callback.call_args.args[1], 52.5)
+        self.assertEqual(inst._runtime_apply_until, 56.0)
+
+    def test_the_hold_ends(self):
+        for now, why in ((56.5, "ACE busy"), (52.0, "feed assist owns the unit")):
+            inst = self.refused(now, why)
+            inst.reactor.register_callback.assert_not_called()
+            self.assertEqual(inst._runtime_apply_until, 0.)
 
 
 class TestRuntimeSettingsPauseAfterHostRestart(TestRuntimeSettingsPauseAssist):

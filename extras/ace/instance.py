@@ -418,6 +418,14 @@ class AceInstance:
                 slot = getattr(self, "_feed_assist_index", -1)
                 if slot < 0:  # host restart: the ACE still assists the slot queued for restore
                     slot = getattr(self, "_pending_feed_assist_restore", -1)
+                hold = getattr(self, "_runtime_apply_until", 0.)
+                if (hold and self.reactor.monotonic() < hold
+                        and any(": busy" in line for line in lines)
+                        and not any("feed assist owns the unit" in line for line in lines)):
+                    # still homing after its reset: again while the assist restore is held
+                    self.reactor.register_callback(
+                        lambda e: self.apply_runtime_settings(attempt), self.reactor.monotonic() + 0.5)
+                    return True
                 if (attempt or slot < 0 or self._is_printing_or_paused()
                         or not any("feed assist owns the unit" in line for line in lines)):
                     return False
@@ -3629,6 +3637,14 @@ class AceInstance:
         slot = self._pending_feed_assist_restore
         self._pending_feed_assist_restore = -1  # Clear before attempting
 
+        # SV08: ace_current_index still names the spool that ran out during a handoff; its
+        # restore would take the assist off the spool being queued behind it
+        handoff = getattr(getattr(self, "manager", None), "spool_handoff", None)
+        if handoff is not None and handoff.is_outgoing(self, slot) is True:
+            logging.info(f"ACE[{self.instance_num}]: no assist restore on slot {slot},"
+                         f" the next spool is queued behind it")
+            return
+
         # Never restore assist onto a slot the device reports empty - the
         # spool ran out and the firmware dropping assist there is correct
         # behavior, not a loss.  The slot-ready restore path re-queues when
@@ -3841,10 +3857,12 @@ class AceInstance:
         self._absence_key = None    # and key 30 (a reflash may have added it)
         self._absence_mm = None     # key 31 follows key 30
         latest = self.reactor.monotonic() + 5.0
+        before = getattr(self, "_info", None)   # every status reply replaces it
 
         def apply(eventtime):
-            if eventtime < latest and not getattr(self.serial_mgr, "device_info", None):
-                self.reactor.register_callback(apply, eventtime + 0.25)   # get_info not answered yet
+            if eventtime < latest and not (getattr(self.serial_mgr, "device_info", None)
+                                           and self._info is not before and self.is_ready()):
+                self.reactor.register_callback(apply, eventtime + 0.25)   # still booting
                 return
             self.apply_runtime_settings()
         if printing:
