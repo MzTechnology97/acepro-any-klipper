@@ -18,7 +18,8 @@ class TestLoadRetryRetract(unittest.TestCase):
         inst.retract_speed = 50.0
         inst.gcode = Mock()
         inst.wait_ready = Mock()
-        inst._retract = Mock()
+        steps = Mock()
+        inst._retract, inst._stop_feed = steps._retract, steps._stop_feed
         inst._feed_to_toolhead_with_extruder_assist = Mock(side_effect=ValueError("jammed"))
         for name in ("toolchange_load_length", "feed_speed", "extruder_feeding_length",
                      "extruder_feeding_speed"):
@@ -28,6 +29,8 @@ class TestLoadRetryRetract(unittest.TestCase):
                 inst._feed_filament_into_toolhead(3, check_pre_condition=False)
         self.assertEqual([c.args[1] for c in inst._retract.call_args_list],
                          [30.0, 60.0, 90.0, 120.0, 150.0])
+        # the feed runs its whole length whatever stopped the load: stopped before each pull-back
+        self.assertEqual([c[0] for c in steps.mock_calls], ["_stop_feed", "_retract"] * 5)
 
 
 if __name__ == "__main__":

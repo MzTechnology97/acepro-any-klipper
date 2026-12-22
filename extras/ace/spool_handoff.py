@@ -72,6 +72,16 @@ class SpoolHandoff:
         h = self.active
         return h is not None and h["inst"] is inst and h["slot"] == slot
 
+    def assist_target(self, inst, slot):
+        """Where feed assist asked for (inst, slot) belongs. While the new spool is pushed
+        against the old tail ace_current_index still names the empty slot: PAUSE and RESUME
+        moved the assist back there and the new spool stood still (2026-12-22, 31 h print
+        lost). (None, -1): the new spool is still being fed, no assist now."""
+        h = self.active
+        if h is None or inst is not h["inst_from"] or slot != h["slot_from"]:
+            return inst, slot
+        return (None, -1) if h["phase"] == "feed" else (h["inst"], h["slot"])
+
     def status(self):
         h = self.active
         return {
@@ -85,7 +95,7 @@ class SpoolHandoff:
         }
 
     # ------------------------------------------------------------------
-    def on_input_loss(self, tool, inst, slot):
+    def on_input_loss(self, tool, inst, slot, where="ended at the ACE input"):
         """The ACE confirmed tool's spool end at its input.
         Its free tail is now dragged unassisted by the extruder through the tubes
         up to the external sensor: switch suspend_pin off until the next spool
@@ -108,7 +118,7 @@ class SpoolHandoff:
         except Exception:
             return False
         self._suspend = {"tool": tool, "inst": inst, "slot": slot, "e0": e0, "prev": prev}
-        self._set_pin(0, f"ACE: {slot_label(tool)}'s spool ended at the ACE input - {self.suspend_pin}"
+        self._set_pin(0, f"ACE: {slot_label(tool)}'s spool {where} - {self.suspend_pin}"
                          f" off until the next spool reaches the external sensor")
         self._suspend_timer = self.reactor.register_timer(
             self._suspend_tick, self.reactor.monotonic() + TICK_S)
@@ -210,6 +220,8 @@ class SpoolHandoff:
         self.gcode.respond_info(
             f"ACE: {slot_label(from_tool)} ran out at the external sensor - queueing {slot_label(to_tool)}"
             f" behind it, no tool change")
+        # the input sensor can miss the spool end (2026-12-22): the tail is unassisted now
+        self.on_input_loss(from_tool, inst_from, slot_from, "ended at the external sensor")
         # the timer watches the toolhead sensor from now on; the feed runs apart
         self._timer = self.reactor.register_timer(self._tick, self.reactor.NOW)
         self.reactor.register_callback(self._feed_to_rdm)
@@ -308,6 +320,7 @@ class SpoolHandoff:
                 return
             # the slot's buffer keeps it pushed against the old tail
             inst._enable_feed_assist(slot)
+            inst._await_feed_assist_armed(slot)   # before the tangle switch counts again
         except Exception as e:
             if self.active is h:
                 self.abort(f"{slot_label(h['to'])} could not be queued behind {slot_label(h['from'])}: {e}",
@@ -387,6 +400,13 @@ class SpoolHandoff:
             logging.info(f"ACE: handoff could not sync _ACE_STATE: {e}")
         self.gcode.respond_info(
             f"ACE: Spool handoff done - printing on with {slot_label(to)}, {slot_label(frm)} is empty")
+        inst, slot = h["inst"], h["slot"]
+        if slot not in (inst._feed_assist_index, inst._pending_feed_assist_restore):
+            self.gcode.respond_info(f"ACE: feed assist was not on {slot_label(to)} - turning it on")
+            try:
+                inst._enable_feed_assist(slot)
+            except Exception as e:
+                self.gcode.respond_info(f"ACE: feed assist on {slot_label(to)} failed: {e}")
         mgr.endless_spool.notify(
             "runout_swap", "ACE runout handoff",
             f"{slot_label(frm)} ran out, {slot_label(to)} was queued behind it - printing on")

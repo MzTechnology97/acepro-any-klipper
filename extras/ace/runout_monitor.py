@@ -1315,6 +1315,12 @@ class RunoutMonitor:
 
         except Exception as e:
             self.gcode.respond_info(f"ACE: Runout handling error: {e}")
+            # the file is already stopped: without a PAUSE the print stands there, state
+            # "printing", nozzle hot on the part, nobody told
+            pause_resume = self.printer.lookup_object("pause_resume", None)
+            if pause_resume is not None and not pause_resume.is_paused:
+                self._pause_for_runout()
+            self.endless_spool.notify("runout", "ACE runout", f"Print paused: {e}")
         finally:
             self.runout_handling_in_progress = False
 

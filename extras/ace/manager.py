@@ -3001,6 +3001,11 @@ class AceManager:
             return False
         if instance is None or slot is None or slot < 0:
             return False
+        handoff = getattr(self, "spool_handoff", None)
+        if handoff is not None:   # SV08: the spool being queued needs it, not the empty one
+            instance, slot = handoff.assist_target(instance, slot)
+            if instance is None:
+                return False
         if not instance.serial_mgr.is_connected():
             self.gcode.respond_info(
                 f"ACE: Resume feed assist check skipped for T{tool_index} - "

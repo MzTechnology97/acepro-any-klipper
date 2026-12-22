@@ -220,6 +220,33 @@ class TestRuntimeSettingsPauseAssist(unittest.TestCase):
         inst._send_feed_assist_stop.assert_not_called()
 
 
+class TestSettingsBeforeAssistInAPrint(unittest.TestCase):
+    """2026-12-22: after an ACE reset in a print the assist came first, the ACE refused the
+    settings and the print ran on the stock 13 mm rewind."""
+
+    def test_restore_is_held_until_the_settings_are_written(self):
+        inst = make(state="printing")
+        inst.feed_assist_active_after_ace_connect = True
+        inst._feed_assist_index = 3
+        inst._is_printing_or_paused = Mock(return_value=True)
+        manager = Mock()
+        manager.state.get.return_value = 3
+        inst.serial_mgr = Mock(device_info={})
+        inst.reactor.monotonic = Mock(return_value=50.0)
+        inst.apply_runtime_settings = Mock()
+        with patch("ace.instance.INSTANCE_MANAGERS", {0: manager}), \
+                patch("ace.instance.get_ace_instance_and_slot_for_tool", return_value=(inst, 3)):
+            inst._on_ace_connect()
+        self.assertEqual(inst._runtime_apply_until, 50.0 + inst.RUNTIME_PRINT_HOLD_S)
+        apply, at = inst.reactor.register_callback.call_args_list[0].args
+        self.assertEqual(at, 51.0)
+        apply(51.0)                                              # get_info not answered: later
+        inst.apply_runtime_settings.assert_not_called()
+        inst.serial_mgr.device_info = {"fa_runtime_config": 1}
+        apply(51.25)
+        inst.apply_runtime_settings.assert_called_once_with()
+
+
 class TestRuntimeSettingsPauseAfterHostRestart(TestRuntimeSettingsPauseAssist):
     """After a host restart the driver's index is -1 while the ACE still assists
     the slot queued for restore: that slot is the one paused."""

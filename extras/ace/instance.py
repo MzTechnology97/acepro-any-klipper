@@ -359,6 +359,7 @@ class AceInstance:
 
     RUNTIME_RETRY_S = 10.0
     RUNTIME_APPLY_HOLD_S = 20.0  # longest a reconnect holds the assist restore for the settings
+    RUNTIME_PRINT_HOLD_S = 6.0   # the same in a print, where the extruder is waiting for the ACE
     RUNTIME_ASSIST_PAUSE_S = 2.0  # assist stop to settings write
     RUNTIME_RETRIES = 5
 
@@ -1545,7 +1546,9 @@ class AceInstance:
         # the ACE ground against it. Timed from the external sensor, slow down just before.
         approach = getattr(self, "load_approach_length", 0.)
         rdm_mm = getattr(self, "load_rdm_to_toolhead", 0.)
-        watch_rdm = 0 < approach < rdm_mm and self.manager.has_rdm_sensor()
+        # timed from the tip reaching the external sensor: on a retry it may already be past it
+        watch_rdm = (0 < approach < rdm_mm and self.manager.has_rdm_sensor()
+                     and not self.manager.get_switch_state(SENSOR_RDM))
         rdm_at = slowed_at = None
 
         while not self.manager.get_switch_state(SENSOR_TOOLHEAD):
@@ -1622,6 +1625,7 @@ class AceInstance:
                 f"ACE[{self.instance_num}]: Toolhead sensor not triggered after feed. "
                 f"Running extruder assist for up-to 60s..."
             )
+            self._stop_feed(local_slot)   # a slowed feed outlives the timeout
             self._enable_feed_assist(local_slot)
 
             timeout = time.time() + 60.0
@@ -1779,6 +1783,9 @@ class AceInstance:
                 if self.transfer is not None:
                     # The gear may hold the filament: free it for the ACE.
                     self.manager.route_to_tool(tool, FEEDER_ACE)
+                else:
+                    # the feed runs its whole length whatever the tip meets
+                    self._stop_feed(local_slot)
                 self._retract(local_slot, back, self.retract_speed)
                 if attempt == attempts:
                     raise
@@ -3675,6 +3682,14 @@ class AceInstance:
                     pass
                 return
 
+        # This runs inside the serial reader: waiting here for "ready" keeps the reply that
+        # says "ready" from being read. Every such wait lost 5 s of assist and the tangle
+        # switch then paused the print (12-17 three times, 12-22). Look again next heartbeat.
+        if not self.is_ready():
+            self._pending_feed_assist_restore = slot
+            self._hurry()
+            return
+
         self._feed_assist_restore_attempts += 1
         if self._feed_assist_restore_attempts > self.FEED_ASSIST_RESTORE_MAX_ATTEMPTS:
             self.gcode.respond_info(
@@ -3703,24 +3718,10 @@ class AceInstance:
             f"(chain position: {current_position})"
         )
         try:
-            # Use short timeout - if ACE is busy (e.g., RFID read/preload), skip restoration
-            # Feed assist can be restored later or manually if needed
-            self.wait_ready(timeout_s=5.0)
             request = self.protocol.build_start_feed_assist_request(slot)
             self.send_request(
                 request,
                 lambda response: self._on_feed_assist_restore_response(response, slot)
-            )
-        except TimeoutError:
-            # ACE busy (likely RFID read/preload) - re-queue so the next
-            # heartbeat actually retries (previously this message promised a
-            # retry that never happened: the pending flag was already cleared)
-            self._pending_feed_assist_restore = slot
-            logging.info(
-                f"ACE[{self.instance_num}]: Feed assist restoration on slot {slot} "
-                f"deferred (ACE busy) - retry "
-                f"{self._feed_assist_restore_attempts}/{self.FEED_ASSIST_RESTORE_MAX_ATTEMPTS} "
-                f"on next status update"
             )
         except Exception as e:
             self.gcode.respond_info(
@@ -3831,14 +3832,26 @@ class AceInstance:
             )
         # SV08: the event history survives a USB drop but not an ACE reset -
         # read it once get_info has told what the firmware supports
-        if not self._is_printing_or_paused():
-            self._runtime_apply_until = self.reactor.monotonic() + self.RUNTIME_APPLY_HOLD_S
+        # In a print too: the ACE refuses most settings once it assists, and a print after an
+        # ACE reset then ran to its end on the stock values (2026-12-22).
+        printing = self._is_printing_or_paused()
+        self._runtime_apply_until = self.reactor.monotonic() + (
+            self.RUNTIME_PRINT_HOLD_S if printing else self.RUNTIME_APPLY_HOLD_S)
         self._tag_pass_key = None   # an ACE reset puts key 16 back to its boot value
         self._absence_key = None    # and key 30 (a reflash may have added it)
         self._absence_mm = None     # key 31 follows key 30
+        latest = self.reactor.monotonic() + 5.0
+
+        def apply(eventtime):
+            if eventtime < latest and not getattr(self.serial_mgr, "device_info", None):
+                self.reactor.register_callback(apply, eventtime + 0.25)   # get_info not answered yet
+                return
+            self.apply_runtime_settings()
+        if printing:
+            self.reactor.register_callback(apply, latest - 4.0)
         self.reactor.register_callback(
-            lambda eventtime: (self.apply_runtime_settings(), self.capture_diagnostics("reconnected")),
-            self.reactor.monotonic() + 5.0)
+            lambda eventtime: (None if printing else self.apply_runtime_settings(),
+                               self.capture_diagnostics("reconnected")), latest)
 
     def _feed_assist_start_accepted(self, response):
         """SV08: the ACE1 firmware answers start_feed_assist with code 0 even

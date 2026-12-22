@@ -201,6 +201,7 @@ class TestAssistLostDuringHandoff(unittest.TestCase):
         inst._feed_assist_topology_position = None
         inst._pending_feed_assist_restore = -1
         inst._device_status_seen = True
+        inst._info = {"status": "ready"}
         inst._is_slot_empty = Mock(return_value=False)
         inst._manager_owns_assist_state = Mock(return_value=False)
         inst._manager_toolchange_in_progress = Mock(return_value=False)
@@ -228,6 +229,20 @@ class TestAssistLostDuringHandoff(unittest.TestCase):
         inst, manager = self.make()
         self.drop(inst, manager)
         inst.protocol.build_start_feed_assist_request.assert_called_once_with(0)
+        inst.send_request.assert_called_once()
+
+    def test_busy_ace_is_asked_again_without_waiting_in_the_reader(self):
+        # 2026-12-17 and 12-22: wait_ready here blocked the serial reader 5 s, assist off, print paused
+        inst, manager = self.make()
+        inst._info = {"status": "busy"}
+        self.drop(inst, manager)
+        inst.wait_ready.assert_not_called()
+        inst.send_request.assert_not_called()
+        self.assertEqual((inst._pending_feed_assist_restore, inst._feed_assist_restore_attempts), (0, 0))
+        inst._info = {"status": "ready"}
+        with patch("ace.instance.INSTANCE_MANAGERS", {0: manager}), \
+                patch("ace.instance.get_ace_instance_and_slot_for_tool", return_value=(inst, 3)):
+            inst._maybe_restore_pending_feed_assist()
         inst.send_request.assert_called_once()
 
     def test_real_end_of_the_incoming_spool_is_not_pushed(self):
@@ -301,6 +316,78 @@ class TestAssistOffAfterPrint(unittest.TestCase):
         busy._send_feed_assist_stop.assert_called_once_with(2)
         idle._send_feed_assist_stop.assert_not_called()
         self.assertIn("print cancelled", mon.gcode.respond_info.call_args[0][0])
+
+
+class TestAssistDuringHandoff(unittest.TestCase):
+    """2026-12-22: PAUSE and RESUME name the current tool, still the empty slot 3. RESUME moved
+    the assist there, slot 4 stood still and the 31 h print was lost."""
+
+    def make(self, phase):
+        old, new = Mock(), Mock()
+        handoff = SpoolHandoff(Mock(), True, 630.0)
+        handoff.active = {"from": 2, "to": 3, "inst_from": old, "slot_from": 2,
+                          "inst": new, "slot": 3, "phase": phase}
+        old.manager.spool_handoff = handoff
+        return handoff, old, new
+
+    def command(self, cmd, old):
+        from ace import commands
+        with patch.object(commands, "ace_get_instance_and_slot", return_value=(old, 2)):
+            old.SLOT_COUNT = 4
+            cmd(Mock())
+
+    def test_resume_and_pause_reach_the_incoming_spool(self):
+        from ace import commands
+        handoff, old, new = self.make("assist")
+        self.command(commands.cmd_ACE_ENABLE_FEED_ASSIST, old)
+        self.command(commands.cmd_ACE_DISABLE_FEED_ASSIST, old)
+        new._enable_feed_assist.assert_called_once_with(3)
+        new._disable_feed_assist.assert_called_once_with(3)
+        old._enable_feed_assist.assert_not_called()
+
+    def test_no_assist_while_the_new_spool_is_still_fed(self):
+        from ace import commands
+        handoff, old, new = self.make("feed")
+        self.command(commands.cmd_ACE_ENABLE_FEED_ASSIST, old)
+        old._enable_feed_assist.assert_not_called()
+        new._enable_feed_assist.assert_not_called()
+
+    def test_other_slots_and_no_handoff_are_left_alone(self):
+        handoff, old, new = self.make("assist")
+        self.assertEqual(handoff.assist_target(old, 1), (old, 1))
+        handoff.active = None
+        self.assertEqual(handoff.assist_target(old, 2), (old, 2))
+
+    def finish(self, index, pending=-1):
+        handoff, old, new = self.make("finish")
+        new._feed_assist_index, new._pending_feed_assist_restore = index, pending
+        handoff._finish(0)
+        return new
+
+    def test_finish_turns_a_missing_assist_on(self):
+        self.finish(2)._enable_feed_assist.assert_called_once_with(3)
+        self.finish(3)._enable_feed_assist.assert_not_called()
+        self.finish(-1, pending=3)._enable_feed_assist.assert_not_called()
+
+    def test_tangle_switch_goes_off_at_the_start(self):
+        # the input sensor of slot 3 never read empty: nothing had switched it off
+        handoff, old, new = self.make("feed")
+        handoff.active = None
+        handoff.suspend_pin = "tangle_detect"
+        handoff.reactor.monotonic.return_value = 0.0
+        handoff._extruded = Mock(return_value=0.0)
+        handoff._print_state = Mock(return_value="printing")
+        handoff.printer.lookup_object.return_value.get_status.return_value = {"value": 1}
+        handoff.manager.state.get.side_effect = lambda k, d=None: {
+            "ace_current_index": 2, "ace_endless_spool_enabled": True}.get(k, d)
+        handoff.manager.toolhead_paths = "shared"
+        handoff.manager.endless_spool.find_exact_match.return_value = 3
+        new.toolhead_load_retries = 4
+        with patch("ace.spool_handoff.get_ace_instance_and_slot_for_tool",
+                   side_effect=lambda t: {2: (old, 2), 3: (new, 3)}[t]):
+            self.assertTrue(handoff.start(2))
+        self.assertEqual(handoff.status()["pin_suspended"], "tangle_detect")
+
 
 if __name__ == "__main__":
     unittest.main()

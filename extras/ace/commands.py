@@ -1068,6 +1068,19 @@ def cmd_ACE_STOP_DRYING(gcmd):
         gcmd.respond_info(f"ACE_STOP_DRYING error: {e}")
 
 
+def _handoff_assist_target(gcmd, ace, slot):
+    """SV08: during a spool handoff the assist belongs to the incoming spool."""
+    handoff = getattr(ace.manager, "spool_handoff", None)
+    if handoff is None:
+        return ace, slot
+    to_ace, to_slot = handoff.assist_target(ace, slot)
+    if to_ace is None:
+        gcmd.respond_info(f"Feed assist on slot {slot} left alone: the next spool is being fed behind it")
+    elif to_slot != slot or to_ace is not ace:
+        gcmd.respond_info(f"Feed assist for slot {slot} goes to slot {to_slot}, queued behind it")
+    return to_ace, to_slot
+
+
 def cmd_ACE_ENABLE_FEED_ASSIST(gcmd):
     """Enable filament feed assist for smooth loading. T=<tool> or INSTANCE= INDEX="""
     ace, slot = ace_get_instance_and_slot(gcmd)
@@ -1075,6 +1088,9 @@ def cmd_ACE_ENABLE_FEED_ASSIST(gcmd):
     if not (0 <= slot < ace.SLOT_COUNT):
         raise gcmd.error(f"Invalid slot {slot}")
 
+    ace, slot = _handoff_assist_target(gcmd, ace, slot)
+    if ace is None:
+        return
     ace._enable_feed_assist(slot)
     # SV08: the ACE's reply says whether it really armed ("enabled" / "refused")
     gcmd.respond_info(f"Feed assist requested for slot {slot}")
@@ -1087,6 +1103,9 @@ def cmd_ACE_DISABLE_FEED_ASSIST(gcmd):
     if not (0 <= slot < ace.SLOT_COUNT):
         raise gcmd.error(f"Invalid slot {slot}")
 
+    ace, slot = _handoff_assist_target(gcmd, ace, slot)
+    if ace is None:
+        return
     ace._disable_feed_assist(slot)
     gcmd.respond_info(f"Feed assist disabled for slot {slot}")
 
