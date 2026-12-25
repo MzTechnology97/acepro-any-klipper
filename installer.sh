@@ -432,7 +432,7 @@ check_pi5_usb_hat() {
     print_warning "The kernel log shows the USB HAT controller failing to start:"
     echo "$log" | sed 's/^/    /'
     print_info "Without it Klipper cannot see the ACE units or the MCUs behind the HAT."
-    print_info "Known upstream issue: raspberrypi/linux #7715 (newer 6.12.x kernels). See README section 14."
+    print_info "Known upstream issue: raspberrypi/linux #7715 (newer 6.12.x kernels). See README."
     if [ -f "$SCRIPT_DIR/tools/pin-pi5-kernel.sh" ] && ask_yn "Pin the last working kernel (6.12.96) now? Needs sudo and a reboot." N; then
         if sudo bash "$SCRIPT_DIR/tools/pin-pi5-kernel.sh"; then
             print_success "Kernel pinned. Reboot when the installation is finished, then check: dmesg | grep -i xhci"
@@ -1112,12 +1112,12 @@ EOT
         cat <<EOF
  $n. Measure the positions in $CONFIG_DIR/acepro_macros.cfg (_ACE_VARS):
       cutter block X/Y and engage/full X/Y, poop bucket X/Y, wipe start X/Y, heat position,
-      servo minimum Z. Then set  variable_positions_confirmed: True  (README section 4.3).
+      servo minimum Z. Then set  variable_positions_confirmed: True  (README).
 EOF
         n=$((n+1))
     fi
     cat <<EOF
- $n. OrcaSlicer, Machine start G-code (README section 5.1):
+ $n. OrcaSlicer, Machine start G-code (README):
       M140 S0
       M104 S0
       MY_START_PRINT TOOL={initial_tool} BED_TEMP=[bed_temperature_initial_layer_single] EXTRUDER_TEMP=[nozzle_temperature_initial_layer]
@@ -1127,7 +1127,7 @@ EOF
     [ "$PROFILE" = "saf" ] && { echo "      (keep the other parameters Simple AF's own start G-code passes to START_PRINT)"; }
     cat <<EOF
  $n. First test in the console:  ACE_GET_STATUS   then   T0
- $((n+1)). OrcaSlicer plugin for choosing spools (runs on your computer): README section 5.3.
+ $((n+1)). OrcaSlicer plugin for choosing spools (runs on your computer): README.
 
 Undo this install:    ./installer.sh --undo
 Check any time:       ./installer.sh --check
